@@ -107,12 +107,17 @@ class _FlushHandler(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
         self.flushed = 0
+        self.closed = False
 
     def emit(self, record: logging.LogRecord) -> None:
         pass
 
     def flush(self) -> None:
         self.flushed += 1
+
+    def close(self) -> None:
+        self.closed = True
+        super().close()
 
 
 def test_external_handler_can_be_flushed_without_owning_it(
@@ -128,4 +133,4 @@ def test_external_handler_can_be_flushed_without_owning_it(
 
     reset_logging()
     assert handler.flushed == 2
-    assert not handler._closed
+    assert not handler.closed

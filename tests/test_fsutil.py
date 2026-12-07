@@ -3,7 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from deezer_top50.fsutil import atomic_write, cleanup_stale_partials, staging_dir
+from deezer_top50.fsutil import (
+    PipelineLockError,
+    atomic_write,
+    cleanup_stale_partials,
+    pipeline_lock,
+    staging_dir,
+)
 from deezer_top50.layout import (
     country_file,
     country_output,
@@ -72,7 +78,12 @@ def test_staging_dir_failure_removes_all_partial_data(tmp_path: Path) -> None:
     assert not list(final.parent.glob("*.partial-*"))
 
 
-def test_cleanup_stale_partials_only_removes_matching_entries(tmp_path: Path) -> None:
+def test_cleanup_stale_partials_only_removes_matching_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deezer_top50 import fsutil
+
+    monkeypatch.setattr(fsutil, "_pid_is_running", lambda pid: False)
     stale_directory = tmp_path / "20241230.partial-12"
     stale_file = tmp_path / "20241231.partial-34"
     unrelated = tmp_path / "20241231.complete"
@@ -86,6 +97,26 @@ def test_cleanup_stale_partials_only_removes_matching_entries(tmp_path: Path) ->
     assert not stale_directory.exists()
     assert not stale_file.exists()
     assert unrelated.exists()
+
+
+def test_cleanup_stale_partials_preserves_live_process(tmp_path: Path) -> None:
+    active = tmp_path / f"20241231.partial-{os.getpid()}"
+    active.mkdir()
+
+    cleanup_stale_partials(tmp_path)
+
+    assert active.exists()
+
+
+def test_pipeline_lock_rejects_a_second_owner(tmp_path: Path) -> None:
+    work_dir = tmp_path / "work"
+
+    with (
+        pipeline_lock(work_dir),
+        pytest.raises(PipelineLockError, match="already in use"),
+        pipeline_lock(work_dir),
+    ):
+        pass
 
 
 def test_cleanup_stale_partials_accepts_missing_directory(tmp_path: Path) -> None:

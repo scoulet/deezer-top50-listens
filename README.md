@@ -8,14 +8,17 @@ about 30 million rows per day with less than 1 GB of RAM. Corrupt rows are count
 
 ## Quick start
 
+Using `uv` creates the virtual environment, installs the development extras, and records the exact
+environment in `uv.lock`:
+
 ```bash
-make setup
+uv sync --extra dev
 ```
 
 Place the logs in `data/` with the strict name `listen-YYYYMMDD.log`, then run:
 
 ```bash
-.venv/bin/python -m deezer_top50 \
+uv run python -m deezer_top50 \
   --date 20211201 \
   --input-dir data \
   --work-dir work \
@@ -25,8 +28,67 @@ Place the logs in `data/` with the strict name `listen-YYYYMMDD.log`, then run:
 Strict mode fails if any of the seven days is missing:
 
 ```bash
-.venv/bin/python -m deezer_top50 --date 20211201 --strict
+uv run python -m deezer_top50 --date 20211201 --strict
 ```
+
+Without `uv`, `make setup` followed by `.venv/bin/python -m deezer_top50 ...` remains supported.
+
+## Small local simulation
+
+The following simulation creates seven synthetic daily logs with known results. It is useful for
+checking the complete rolling-window flow, ingestion, ranking, and structured logs without using the
+provided sample.
+
+```bash
+rm -rf /tmp/deezer-fake-test
+mkdir -p /tmp/deezer-fake-test/input
+
+for day in \
+  20211125 20211126 20211127 \
+  20211128 20211129 20211130 \
+  20211201
+do
+  printf '1|10|FR\n1|20|FR\n2|10|FR\n3|10|US\n4|30|US\ncorrupted\n' \
+    > "/tmp/deezer-fake-test/input/listen-${day}.log"
+done
+
+uv run python -m deezer_top50 \
+  --date 20211201 \
+  --input-dir /tmp/deezer-fake-test/input \
+  --work-dir /tmp/deezer-fake-test/work \
+  --output-dir /tmp/deezer-fake-test/output \
+  --shards 4 \
+  --strict \
+  --log-format json \
+  --run-id test-fake
+```
+
+Inspect the two final rankings:
+
+```bash
+cat /tmp/deezer-fake-test/output/country_top50_20211201.txt
+cat /tmp/deezer-fake-test/output/user_top50_20211201.txt
+```
+
+The expected country output is:
+
+```text
+FR|1:14,2:7
+US|3:7,4:7
+```
+
+The expected per-user output is:
+
+```text
+20|1:7
+10|1:7,2:7,3:7
+30|4:7
+```
+
+Each day contains one invalid row, so the completed ingestion events report one invalid line per
+day. To rerun from a clean state, remove `/tmp/deezer-fake-test` and execute the same commands again.
+The example uses `uv`; replace `uv run python` with `.venv/bin/python` when using the existing virtual
+environment directly.
 
 ## Interface
 
@@ -192,31 +254,35 @@ modified.
 ## Tests and benchmark
 
 ```bash
-make check                         # Ruff + strict mypy + fast tests
-make test-slow                     # memory test on the real sample
+uv run ruff check .                # lint
+uv run mypy                        # strict typing
+uv run pytest -m "not slow"        # fast tests
+uv run pytest -m slow              # memory test on the real sample
 RUN_DIR=/tmp/deezer-bench \
   scripts/bench.sh                 # sample + 30M synthetic rows by default
 ```
+
+The equivalent Make targets (`make check` and `make test-slow`) remain available.
 
 The benchmark uses `/usr/bin/time -l` on macOS and `/usr/bin/time -v` on Linux. The synthetic volume can
 be reduced with `SYNTHETIC_LINES` for a quick trial run.
 
 ## Measurements on the provided sample
 
-Measurements collected locally on the 1,999,998-row file provided in `data/`:
+Measurements collected locally after bounded country spilling, with 256 shards:
 
-- 1,999,956 valid rows;
-- 42 invalid rows;
-- ingestion with 256 shards;
-- Python peak RSS: 216,367,104 bytes, or approximately 206.3 MiB;
-- observed `/usr/bin/time` run: 6.45 seconds and approximately 338,152 rows/s;
-- peak RSS reported during that benchmark: 217,481,216 bytes.
-- after adding boundary logging, a repeat measured 5.835 seconds and 342,757 rows/s for ingestion;
-  `/usr/bin/time` reported 6.37 seconds total and 218,562,560 bytes peak RSS. This is within normal
-  run-to-run variation of the 338,152 rows/s baseline and adds no measurable per-row logging cost.
+- provided sample: 1,999,998 rows, including 1,999,956 valid and 42 invalid rows;
+- sample ingestion: 6.339 seconds and approximately 315,487 rows/s;
+- sample `/usr/bin/time` result: 6.86 seconds and 208,224,256 bytes maximum RSS;
+- synthetic run: 30,000,000 rows, including 29,999,970 valid and 30 invalid rows;
+- synthetic ingestion: 92.601 seconds and approximately 323,969 rows/s;
+- synthetic `/usr/bin/time` result: 94.64 seconds and 267,223,040 bytes maximum RSS, approximately
+  254.8 MiB.
 
-The synthetic 30-million-row benchmark is prepared but was not run during this implementation. No
-figures are therefore claimed for that volume.
+These figures are a single local measurement, not a latency or memory guarantee for every data
+distribution. The country aggregate is now spilled every 500,000 distinct country/song pairs and
+merged from sorted temporary files, so that cardinality does not grow the live dictionary without a
+bound.
 
 ## Choices and rejected alternatives
 
@@ -231,10 +297,8 @@ figures are therefore claimed for that volume.
 
 ## Limitations and future work
 
-- Country aggregation remains in memory. On the measured sample it is comfortably within budget, but
-  a more diverse real-world distribution can create more country/song pairs. If a measurement exceeds
-  the planned safety threshold of around 600 MiB, a natural evolution is to spill country data as
-  well, then aggregate each shard sequentially.
+- Country aggregation is bounded to 500,000 live distinct pairs. More cardinality is handled through
+  sorted spill files, at the cost of additional temporary I/O.
 - User processing is sequential per shard. Bounded multiprocessing could speed up independent shards,
   at the cost of more complex resource management.
 - The source fingerprint relies on size plus `mtime_ns`. It detects ordinary changes without rereading

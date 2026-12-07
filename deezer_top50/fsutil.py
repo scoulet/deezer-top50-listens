@@ -1,5 +1,6 @@
 """Safe filesystem helpers for atomic files and staged directories."""
 
+import fcntl
 import os
 import re
 import shutil
@@ -10,6 +11,10 @@ from pathlib import Path
 from typing import IO, Union
 
 PathInput = Union[str, os.PathLike[str]]
+
+
+class PipelineLockError(RuntimeError):
+    """Raised when another process already owns the work directory."""
 
 
 def _remove_partial(path: Path) -> None:
@@ -57,15 +62,43 @@ def staging_dir(final_dir: PathInput) -> Iterator[Path]:
         raise
 
 
+def _pid_is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def cleanup_stale_partials(parent_dir: PathInput) -> None:
-    """Remove staging entries whose names end in ``.partial-<pid>``."""
+    """Remove staging entries owned by processes that are no longer running."""
     parent = Path(parent_dir)
     if not parent.exists():
         return
     if not parent.is_dir():
         raise NotADirectoryError(str(parent))
 
-    partial_pattern = re.compile(r".+\.partial-\d+\Z", re.ASCII)
+    partial_pattern = re.compile(r".+\.partial-(\d+)\Z", re.ASCII)
     for entry in parent.iterdir():
-        if partial_pattern.fullmatch(entry.name):
+        match = partial_pattern.fullmatch(entry.name)
+        if match and not _pid_is_running(int(match.group(1))):
             _remove_partial(entry)
+
+
+@contextmanager
+def pipeline_lock(work_dir: PathInput) -> Iterator[None]:
+    """Prevent concurrent pipeline processes from sharing a work directory."""
+    lock_dir = Path(work_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / ".pipeline.lock"
+    with lock_path.open("a+") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise PipelineLockError(f"Work directory is already in use: {lock_dir}") from error
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)

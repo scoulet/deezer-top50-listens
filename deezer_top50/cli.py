@@ -6,6 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
+from deezer_top50.fsutil import PipelineLockError
 from deezer_top50.logutil import configure_logging, flush_logging, reset_logging, run_context
 from deezer_top50.models import DEFAULT_SHARDS, TOP_N
 from deezer_top50.pipeline import PipelineConfig, run
@@ -63,7 +64,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         with run_context(args.run_id):
             run(args.date, config)
-    except (MissingDaysError, ShardMismatchError, OSError, ValueError):
+    except (MissingDaysError, PipelineLockError, ShardMismatchError, OSError, ValueError):
         return 1
     finally:
         flush_logging()

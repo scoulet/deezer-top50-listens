@@ -55,6 +55,27 @@ def test_two_runs_are_identical_without_raw_logs_on_second_run(tmp_path: Path) -
     assert _digest(user_output(output_dir, j)) == user_hash
 
 
+def test_pipeline_reingests_a_changed_raw_log(tmp_path: Path) -> None:
+    j = date(2024, 1, 7)
+    rows_by_day = {
+        j - timedelta(days=offset): [(1, 10, "FR")]
+        for offset in range(7)
+    }
+    input_dir = tmp_path / "input"
+    work_dir = tmp_path / "work"
+    output_dir = tmp_path / "output"
+    write_daily_logs(input_dir, rows_by_day)
+    config = _pipeline_config(input_dir, work_dir, output_dir)
+
+    run(j, config)
+    target = input_dir / f"listen-{j:%Y%m%d}.log"
+    target.write_text("2|10|FR\n2|20|FR\n", encoding="utf-8")
+
+    run(j, config)
+
+    assert country_output(output_dir, j).read_text(encoding="utf-8") == "FR|1:6,2:2\n"
+
+
 def test_interrupted_ingestion_leaves_no_partial_result_and_can_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

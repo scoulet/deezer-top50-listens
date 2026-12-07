@@ -5,8 +5,11 @@ import logging
 import os
 import shutil
 from collections import defaultdict
+from collections.abc import Iterator
 from contextlib import ExitStack
 from datetime import date as Date
+from heapq import merge
+from itertools import groupby
 from pathlib import Path
 from time import monotonic
 from typing import IO, NamedTuple, Optional, Union
@@ -21,6 +24,8 @@ from deezer_top50.parsing import parse_values
 PathInput = Union[str, os.PathLike[str]]
 DateInput = Union[Date, str]
 LOGGER = logging.getLogger(__name__)
+COUNTRY_SPILL_LIMIT = 500_000
+CountryRow = tuple[str, int, int]
 
 
 class InvalidShardCountError(ValueError):
@@ -73,10 +78,44 @@ def _open_buckets(staging: Path, shards: int, stack: ExitStack) -> list[IO[str]]
     ]
 
 
-def _write_country_file(staging: Path, counts: dict[tuple[str, int], int]) -> None:
-    with (staging / "country.tsv").open("w", encoding="utf-8", newline="") as output:
+def _spill_country_counts(
+    staging: Path, counts: dict[tuple[str, int], int], spill_number: int
+) -> None:
+    path = staging / f"country-spill-{spill_number:03d}.tmp"
+    with path.open("w", encoding="utf-8", newline="") as output:
         for (country, song_id), count in sorted(counts.items()):
             output.write(f"{country}|{song_id}|{count}\n")
+    counts.clear()
+
+
+def _read_country_rows(handle: IO[str]) -> Iterator[CountryRow]:
+    for line in handle:
+        country, song_id, count = line.rstrip("\n").split("|")
+        yield country, int(song_id), int(count)
+
+
+def _write_country_file(staging: Path, counts: dict[tuple[str, int], int]) -> None:
+    spill_paths = sorted(staging.glob("country-spill-*.tmp"))
+    with (
+        (staging / "country.tsv").open("w", encoding="utf-8", newline="") as output,
+        ExitStack() as stack,
+    ):
+        streams = [
+            _read_country_rows(stack.enter_context(path.open("r", encoding="utf-8")))
+            for path in spill_paths
+        ]
+        if counts:
+            streams.append(
+                iter(
+                    (country, song_id, count)
+                    for (country, song_id), count in sorted(counts.items())
+                )
+            )
+        ordered = merge(*streams, key=lambda row: (row[0], row[1]))
+        for (country, song_id), group in groupby(ordered, key=lambda row: row[:2]):
+            output.write(f"{country}|{song_id}|{sum(row[2] for row in group)}\n")
+    for path in spill_paths:
+        path.unlink()
 
 
 def _write_user_shard(staging: Path, shard: int) -> None:
@@ -173,6 +212,7 @@ def _ingest_day(
         valid_lines = 0
         invalid_lines = 0
         country_counts: dict[tuple[str, int], int] = defaultdict(int)
+        country_spills = 0
         cleanup_stale_partials(final.parent)
 
         backup = final.parent / f".{final.name}.previous-{uuid4().hex}"
@@ -192,6 +232,10 @@ def _ingest_day(
                             valid_lines += 1
                             # Keep this inline to avoid millions of extra calls in the hot path.
                             country_counts[(record.country, record.track_id)] += 1
+                            # Bound country cardinality independently of the daily input volume.
+                            if len(country_counts) >= COUNTRY_SPILL_LIMIT:
+                                _spill_country_counts(staging, country_counts, country_spills)
+                                country_spills += 1
                             buckets[record.user_id % shards].write(
                                 f"{record.user_id}|{record.track_id}\n"
                             )

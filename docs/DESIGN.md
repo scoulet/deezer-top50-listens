@@ -110,36 +110,29 @@ the raw loop free of logging calls protects throughput and avoids an unbounded r
 ## Memory complexity
 
 - Parsing: O(1) per row.
-- Daily country data: O(distinct country/song pairs).
+- Daily country data: O(COUNTRY_SPILL_LIMIT) live memory plus sorted spill files on disk.
 - Users: O(user/song pairs) in the current shard only.
 - Merge: O(open files), or at most seven active rows per stream in the current window.
 - Top-N: O(N) per key.
 
-## Country assumption and measured result
+## Country spilling and measured result
 
-The implementation assumes that the day's country/song pairs fit in RAM. A slow test measures this
-assumption on the real sample in an isolated subprocess.
+The live country dictionary spills after 500,000 distinct country/song pairs. Spill files are sorted
+when written, then merged and summed into the final `country.tsv` without loading all pairs at once.
+A slow test and the benchmark script measure the result in isolated processes.
 
-Observed result on 1,999,998 rows with 256 shards:
+Observed after this change, with 256 shards:
 
-- 1,999,956 valid and 42 invalid rows;
-- peak `ru_maxrss`: 216,367,104 bytes, approximately 206.3 MiB;
-- memory-test threshold: 800 MiB;
-- observed benchmark run: 6.45 seconds, approximately 338,152 rows/s;
-- peak RSS reported by `/usr/bin/time`: 217,481,216 bytes.
+- provided sample: 1,999,998 rows, 1,999,956 valid and 42 invalid;
+- sample ingestion: 6.339 seconds, approximately 315,487 rows/s;
+- sample maximum RSS: 208,224,256 bytes;
+- synthetic benchmark: 30,000,000 rows, 29,999,970 valid and 30 invalid;
+- synthetic ingestion: 92.601 seconds, approximately 323,969 rows/s;
+- synthetic maximum RSS: 267,223,040 bytes, approximately 254.8 MiB.
 
-After Stage 7bis logging was added, a repeat measured 5.835 seconds and 342,757 rows/s for ingestion,
-with 6.37 seconds total and 218,562,560 bytes peak RSS from `/usr/bin/time`. The ingestion throughput
-is above the 338,152 rows/s baseline, within ordinary run-to-run variation; no per-row logging call
-was added.
-
-These results do not guarantee the same behavior for a more diverse real-world distribution. The
-planned fallback is to spill country pairs into shards, then aggregate, sort, and merge each shard
-sequentially, as with users. The proposed conservative decision threshold is approximately 600 MiB to
-leave room below the 1 GB ceiling.
-
-The synthetic 30M-row benchmark is scripted but was not run during this implementation; no numerical
-result is assumed for that volume.
+The synthetic result is a single local observation, not a guarantee for every distribution. However,
+country cardinality no longer causes the live dictionary to grow without a bound. The merge keeps at
+most one row per spill stream in memory.
 
 ## Rejected alternative
 
@@ -152,7 +145,7 @@ remains inline until a genuinely interchangeable second strategy is required.
 
 ## Possible improvements
 
-- spill country data if cardinality or actual RSS requires it;
+- tune `COUNTRY_SPILL_LIMIT` against production disk and CPU measurements;
 - bounded multiprocessing per user shard;
 - a stronger source hash if the hashing cost is acceptable;
 - vendor-specific metrics, traces, dashboards, exporters, and distributed transport on top of the

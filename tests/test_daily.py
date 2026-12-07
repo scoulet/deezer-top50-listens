@@ -101,6 +101,22 @@ def test_ingest_day_recomputes_when_source_changes(tmp_path: Path) -> None:
     assert manifest["source_mtime_ns"] == log.stat().st_mtime_ns
 
 
+def test_ingest_day_spills_and_merges_country_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from deezer_top50 import daily
+
+    monkeypatch.setattr(daily, "COUNTRY_SPILL_LIMIT", 2)
+    log = tmp_path / "listen-20240101.log"
+    _write_log(log, ["1|4|FR\n", "2|5|FR\n", "1|6|FR\n", "3|7|US\n"])
+    work = tmp_path / "work"
+
+    ingest_day(log, work, "20240101", 2)
+
+    assert country_file(work, "20240101").read_text() == "FR|1|2\nFR|2|1\nUS|3|1\n"
+    assert not list((work / "daily" / "20240101").glob("country-spill-*"))
+
+
 def test_ingest_day_force_recomputes_unchanged_source(tmp_path: Path) -> None:
     log = tmp_path / "listen-20240101.log"
     _write_log(log, ["1|4|FR\n"])
