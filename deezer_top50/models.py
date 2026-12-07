@@ -1,16 +1,21 @@
-"""Types et constantes partagés.
+"""Types and shared constants."""
 
-TODO (étape 1) : ajouter `StreamRecord` (NamedTuple, plus rapide à instancier qu'un dataclass frozen
-sur ~30M de lignes/jour).
-"""
+from typing import NamedTuple
 
-# Taille du classement demandé par l'énoncé.
+
+class StreamRecord(NamedTuple):
+    """One validated listen event."""
+
+    track_id: int
+    user_id: int
+    country: str
+
+# Requested ranking size.
 TOP_N = 50
 
-# Fenêtre glissante [J-6, J] = 7 jours.
+# Rolling window [J-6, J] = 7 days.
 WINDOW_DAYS = 7
-
-# Nombre de shards utilisateur par défaut. Doit rester identique d'un jour à l'autre
-# (écrit dans le manifest `_SUCCESS`) sinon la fusion de la fenêtre est impossible.
-# 256 shards => 256 fichiers ouverts + 1, sous la limite usuelle `ulimit -n` (1024).
+# Default number of user shards. It must remain consistent across days (recorded in `_SUCCESS`)
+# so the rolling window can be merged. 256 shards plus one output file stays below a usual
+# `ulimit -n` of 1024.
 DEFAULT_SHARDS = 256
