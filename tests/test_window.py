@@ -32,7 +32,16 @@ def _create_day(
     for shard, content in enumerate(rows):
         (final / f"users-shard-{shard:03d}.tsv").write_text(content, encoding="utf-8")
     success_marker(work_dir, day).write_text(
-        json.dumps({"date": day.strftime("%Y%m%d"), "n_shards": shards}),
+        json.dumps(
+            {
+                "date": day.strftime("%Y%m%d"),
+                "n_shards": shards,
+                "valid_lines": 0,
+                "invalid_lines": 0,
+                "source_size": 0,
+                "source_mtime_ns": 0,
+            }
+        ),
         encoding="utf-8",
     )
 

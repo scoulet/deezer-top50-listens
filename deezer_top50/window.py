@@ -15,6 +15,7 @@ from typing import IO, NamedTuple, Union
 
 from deezer_top50.dates import window_dates
 from deezer_top50.layout import country_file, success_marker, user_shard_file
+from deezer_top50.models import DailyManifest, ManifestValidationError
 
 PathInput = Union[str, os.PathLike[str]]
 AggregateKey = Union[int, str]
@@ -42,27 +43,22 @@ class DayManifest(NamedTuple):
     shards: int
 
 
-def _read_manifest(marker: Path) -> dict[str, object]:
+def _read_manifest(marker: Path) -> DailyManifest:
     try:
         with marker.open("r", encoding="utf-8") as manifest_file:
-            manifest = json.load(manifest_file)
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            decoded = json.load(manifest_file)
+        return DailyManifest.from_json(decoded)
+    except (OSError, UnicodeError, json.JSONDecodeError, ManifestValidationError) as exc:
         raise ValueError(f"Cannot read daily manifest: {marker}") from exc
-    if not isinstance(manifest, dict):
-        raise ValueError(f"Daily manifest is not an object: {marker}")
-    return manifest
 
 
 def _manifest_for_day(work_dir: PathInput, day: date) -> DayManifest:
     marker = success_marker(work_dir, day)
     manifest = _read_manifest(marker)
     expected_date = day.strftime("%Y%m%d")
-    shards = manifest.get("n_shards")
-    if manifest.get("date") != expected_date:
+    if manifest.date != expected_date:
         raise ValueError(f"Manifest date does not match its directory: {marker}")
-    if not isinstance(shards, int) or not 1 <= shards <= 1024:
-        raise ValueError(f"Invalid shard count in daily manifest: {marker}")
-    return DayManifest(day, shards)
+    return DayManifest(day, manifest.n_shards)
 
 
 def available_days(

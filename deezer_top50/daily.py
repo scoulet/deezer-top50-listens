@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from deezer_top50.fsutil import cleanup_stale_partials, staging_dir
 from deezer_top50.layout import daily_dir
+from deezer_top50.models import DailyManifest, ManifestValidationError
 from deezer_top50.parsing import parse_values
 
 PathInput = Union[str, os.PathLike[str]]
@@ -49,27 +50,19 @@ def _load_existing_result(
 ) -> Optional[IngestResult]:
     try:
         with marker.open("r", encoding="utf-8") as manifest_file:
-            manifest = json.load(manifest_file)
-    except (OSError, UnicodeError, json.JSONDecodeError):
+            decoded = json.load(manifest_file)
+        manifest = DailyManifest.from_json(decoded)
+    except (OSError, UnicodeError, json.JSONDecodeError, ManifestValidationError):
         return None
 
-    if not isinstance(manifest, dict):
-        return None
     if (
-        manifest.get("date") != expected_date
-        or manifest.get("n_shards") != shards
-        or manifest.get("source_size") != source_size
-        or manifest.get("source_mtime_ns") != source_mtime_ns
+        manifest.date != expected_date
+        or manifest.n_shards != shards
+        or manifest.source_size != source_size
+        or manifest.source_mtime_ns != source_mtime_ns
     ):
         return None
-
-    valid_lines = manifest.get("valid_lines")
-    invalid_lines = manifest.get("invalid_lines")
-    if not isinstance(valid_lines, int) or not isinstance(invalid_lines, int):
-        return None
-    if valid_lines < 0 or invalid_lines < 0:
-        return None
-    return IngestResult(True, valid_lines, invalid_lines)
+    return IngestResult(True, manifest.valid_lines, manifest.invalid_lines)
 
 
 def _open_buckets(staging: Path, shards: int, stack: ExitStack) -> list[IO[str]]:
@@ -110,16 +103,16 @@ def _write_manifest(
     source_size: int,
     source_mtime_ns: int,
 ) -> None:
-    manifest = {
-        "date": expected_date,
-        "n_shards": shards,
-        "valid_lines": valid_lines,
-        "invalid_lines": invalid_lines,
-        "source_size": source_size,
-        "source_mtime_ns": source_mtime_ns,
-    }
+    manifest = DailyManifest(
+        date=expected_date,
+        n_shards=shards,
+        valid_lines=valid_lines,
+        invalid_lines=invalid_lines,
+        source_size=source_size,
+        source_mtime_ns=source_mtime_ns,
+    )
     with (staging / "_SUCCESS").open("w", encoding="utf-8") as marker:
-        json.dump(manifest, marker, sort_keys=True)
+        json.dump(manifest.to_json(), marker, sort_keys=True)
         marker.write("\n")
         marker.flush()
         os.fsync(marker.fileno())

@@ -7,6 +7,7 @@ import pytest
 
 from deezer_top50.daily import InvalidShardCountError, ingest_day
 from deezer_top50.layout import country_file, daily_dir, success_marker, user_shard_file
+from deezer_top50.models import DailyManifest, ManifestValidationError
 from scripts.gen_synthetic import generate_log
 
 
@@ -126,6 +127,45 @@ def test_synthetic_generator_is_reproducible_and_streams_corruption(tmp_path: Pa
 
     assert first.read_bytes() == second.read_bytes()
     assert first.read_text(encoding="utf-8").splitlines().count("corrupted|line") == 4
+
+
+def test_daily_manifest_round_trips_valid_json() -> None:
+    manifest = DailyManifest(
+        date="20240101",
+        n_shards=4,
+        valid_lines=10,
+        invalid_lines=2,
+        source_size=120,
+        source_mtime_ns=123456789,
+    )
+
+    assert DailyManifest.from_json(manifest.to_json()) == manifest
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"date": "20240230"},
+        {"n_shards": 0},
+        {"valid_lines": -1},
+        {"invalid_lines": True},
+        {"source_size": "120"},
+        {"unexpected": 1},
+    ],
+)
+def test_daily_manifest_rejects_invalid_json(changes: dict[str, object]) -> None:
+    value: dict[str, object] = {
+        "date": "20240101",
+        "n_shards": 4,
+        "valid_lines": 10,
+        "invalid_lines": 2,
+        "source_size": 120,
+        "source_mtime_ns": 123456789,
+    }
+    value.update(changes)
+
+    with pytest.raises(ManifestValidationError):
+        DailyManifest.from_json(value)
 
 
 def test_manifest_records_complete_metadata(tmp_path: Path) -> None:
