@@ -172,6 +172,7 @@ def ingest_day(
                             invalid_lines += 1
                             continue
                         valid_lines += 1
+                        # Keep this inline to avoid millions of extra function calls per daily log.
                         country_counts[(record.country, record.track_id)] += 1
                         buckets[record.user_id % shards].write(
                             f"{record.user_id}|{record.track_id}\n"
