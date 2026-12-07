@@ -1,1 +1,6 @@
-"""Point d'entrée : `python -m deezer_top50 ...` (CLI à implémenter à l'étape 5)."""
+"""Run the Deezer Top-N pipeline from the command line."""
+
+from deezer_top50.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
