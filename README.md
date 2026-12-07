@@ -182,23 +182,38 @@ Daily files are already sorted. `heapq.merge` combines their streams, and duplic
 are summed without loading all seven days into memory. User shards are merged separately in the same
 order, keeping memory bounded.
 
-### Top-N
+### Top-K
 
-For each country or user, `heapq.nsmallest` keeps only the best `N` items with the key
+For each country or user, `heapq.nsmallest` keeps only the best `K` items with the key
 `(-count, song_id)`. The contractual default is 50.
 
-## Memory complexity
+## Complexity
 
-| Phase | Main memory usage |
-|---|---|
-| Parsing | O(1) per row |
-| Daily country aggregates | O(number of distinct country/song pairs) |
-| One user shard aggregation | O(number of user/song pairs in the current shard) |
-| Seven-day merge | O(number of merged files), currently at most 7 heap items per stream |
-| Top-N for one key | O(N), N = 50 by default |
+Let `R` be the number of raw rows, `N` the number of users, `C` the number of distinct country/song
+pairs, `U` the number of distinct user/song pairs in one shard, `S` the number of country spill files,
+and `K` the requested Top-K size (50 by default).
 
-All users are not counted in memory at once. The remaining assumption is that all distinct daily
-country/song pairs fit within the memory budget.
+| Phase | Time complexity | Main memory usage |
+|---|---|---|
+| Daily parsing and counting | O(R) expected | O(1) per row |
+| One country spill | O(C log C) worst case to sort | O(500,000) live pairs |
+| Country spill merge | O(R_spill log S) | O(S) heap items |
+| One user shard | O(U log U) worst case to sort | O(U) |
+| Seven-day merge | O(M log 7), simplified to O(M) because 7 is constant | O(7) heap items per stream |
+| Top-K for one key | O(M_key log K) | O(K), 50 by default |
+
+Here, `R_spill` is the number of entries in spill files and `M` is the number of rows in the seven
+daily aggregate streams being merged. `M_key` is the number of songs observed for one country or user.
+The user population `N` also bounds the number of possible output keys, so producing all user
+rankings has an O(N) output factor in addition to processing their observed user/song pairs.
+
+If `c` means countries and `b` means all catalog songs, then `O(c × b)` is the worst-case **upper bound**
+for the number of country/song pairs and for the space represented by a completely dense country-song
+matrix. It is not the end-to-end runtime: each input row must first be parsed, and sorting and merging
+add logarithmic factors. In practice, ingestion records only observed pairs, so the country work is
+bounded by `min(R, c × b)` distinct pairs rather than by an allocated `c × b` matrix.
+
+Country live memory is capped by the spill threshold; all users are never counted in memory at once.
 
 ## Idempotence, recovery, and safe writes
 
@@ -258,26 +273,42 @@ uv run ruff check .                # lint
 uv run mypy                        # strict typing
 uv run pytest -m "not slow"        # fast tests
 uv run pytest -m slow              # memory test on the real sample
+PYTHON="$(uv run which python)" \
 RUN_DIR=/tmp/deezer-bench \
-  scripts/bench.sh                 # sample + 30M synthetic rows by default
+SYNTHETIC_LINES=30000000 \
+  scripts/bench.sh data/sample_listen-2021-12-01_2Mlines.log
 ```
 
 The equivalent Make targets (`make check` and `make test-slow`) remain available.
 
-The benchmark uses `/usr/bin/time -l` on macOS and `/usr/bin/time -v` on Linux. The synthetic volume can
-be reduced with `SYNTHETIC_LINES` for a quick trial run.
+The benchmark requires the provided sample at the path shown above. It removes `RUN_DIR`, reproduces
+the run against the sample, generates a reproducible 30-million-row synthetic file with seed 42, and
+then runs the full pipeline on that file with 256 user shards and `--skip-users`. It uses
+`/usr/bin/time -l` on macOS and `/usr/bin/time -v` on Linux. The synthetic volume can be reduced with
+`SYNTHETIC_LINES` for a quick trial run.
 
-## Measurements on the provided sample
+To inspect the raw benchmark artifacts after the run:
 
-Measurements collected locally after bounded country spilling, with 256 shards:
+```bash
+cat /tmp/deezer-bench/output-sample/country_top50_20211201.txt
+cat /tmp/deezer-bench/output-synthetic/country_top50_20211201.txt
+cat /tmp/deezer-bench/work-synthetic/daily/20211201/_SUCCESS
+```
 
-- provided sample: 1,999,998 rows, including 1,999,956 valid and 42 invalid rows;
-- sample ingestion: 6.339 seconds and approximately 315,487 rows/s;
-- sample `/usr/bin/time` result: 6.86 seconds and 208,224,256 bytes maximum RSS;
-- synthetic run: 30,000,000 rows, including 29,999,970 valid and 30 invalid rows;
-- synthetic ingestion: 92.601 seconds and approximately 323,969 rows/s;
-- synthetic `/usr/bin/time` result: 94.64 seconds and 267,223,040 bytes maximum RSS, approximately
-  254.8 MiB.
+The terminal report from `/usr/bin/time` is the source for elapsed time and maximum resident set
+size. The structured ingestion-completed event is the source for `throughput_rows_s` and valid or
+invalid row counts.
+
+## Benchmark results
+
+Measurements collected locally on 2026-12-07, after bounded country spilling, with 256 shards:
+
+- Provided sample: 1,999,998 rows, including 1,999,956 valid and 42 invalid rows.
+- Provided sample ingestion: 6.339 seconds, approximately 315,487 rows/s.
+- Provided sample full process: 6.86 seconds and 208,224,256 bytes maximum RSS.
+- Synthetic run: 30,000,000 rows, including 29,999,970 valid and 30 invalid rows.
+- Synthetic ingestion: 92.601 seconds, approximately 323,969 rows/s.
+- Synthetic full process: 94.64 seconds and 267,223,040 bytes maximum RSS, approximately 254.8 MiB.
 
 These figures are a single local measurement, not a latency or memory guarantee for every data
 distribution. The country aggregate is now spilled every 500,000 distinct country/song pairs and
