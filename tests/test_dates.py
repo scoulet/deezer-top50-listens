@@ -32,6 +32,19 @@ def test_parse_log_date_rejects_invalid_names_and_dates(filename: str) -> None:
         parse_log_date(filename)
 
 
+def test_window_dates_supports_a_custom_size() -> None:
+    assert window_dates(date(2024, 1, 3), 3) == [
+        date(2024, 1, 1),
+        date(2024, 1, 2),
+        date(2024, 1, 3),
+    ]
+
+
+def test_window_dates_rejects_non_positive_size() -> None:
+    with pytest.raises(ValueError, match="must be positive"):
+        window_dates(date(2024, 1, 3), 0)
+
+
 def test_window_dates_crosses_month_and_year() -> None:
     assert window_dates(date(2024, 1, 3)) == [
         date(2023, 12, 28),

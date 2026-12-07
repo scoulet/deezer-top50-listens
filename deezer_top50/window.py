@@ -8,7 +8,7 @@ import re
 import shutil
 from collections.abc import Iterator
 from contextlib import ExitStack
-from datetime import date, timedelta
+from datetime import date
 from itertools import groupby
 from pathlib import Path
 from typing import IO, NamedTuple, Union
@@ -16,7 +16,7 @@ from typing import IO, NamedTuple, Union
 from deezer_top50.dates import window_dates
 from deezer_top50.layout import country_file, success_marker, user_shard_file
 from deezer_top50.logutil import emit
-from deezer_top50.models import DailyManifest, ManifestValidationError
+from deezer_top50.models import WINDOW_DAYS, DailyManifest, ManifestValidationError
 
 PathInput = Union[str, os.PathLike[str]]
 AggregateKey = Union[int, str]
@@ -63,10 +63,13 @@ def _manifest_for_day(work_dir: PathInput, day: date) -> WindowDayMeta:
 
 
 def available_days(
-    work_dir: PathInput, j: date, strict: bool = False
+    work_dir: PathInput,
+    j: date,
+    strict: bool = False,
+    window_days: int = WINDOW_DAYS,
 ) -> list[date]:
-    """Return available completed days in [J-6, J] and validate shard consistency."""
-    expected = window_dates(j)
+    """Return available completed window days and validate shard consistency."""
+    expected = window_dates(j, window_days)
     present: list[WindowDayMeta] = []
     for day in expected:
         if success_marker(work_dir, day).is_file():
@@ -140,18 +143,27 @@ def merge_sum(paths: list[PathInput]) -> Iterator[AggregateRow]:
 
 
 def country_stream(
-    work_dir: PathInput, j: date, strict: bool = False
+    work_dir: PathInput,
+    j: date,
+    strict: bool = False,
+    window_days: int = WINDOW_DAYS,
 ) -> Iterator[AggregateRow]:
     """Yield window country aggregates, sorted by country and song."""
-    days = available_days(work_dir, j, strict)
+    days = available_days(work_dir, j, strict, window_days)
     yield from merge_sum([country_file(work_dir, day) for day in days])
 
 
 def user_shard_streams(
-    work_dir: PathInput, j: date, strict: bool = False
+    work_dir: PathInput,
+    j: date,
+    strict: bool = False,
+    window_days: int = WINDOW_DAYS,
 ) -> list[Iterator[AggregateRow]]:
     """Return one merged stream per user shard, in shard-number order."""
-    manifests = [_manifest_for_day(work_dir, day) for day in available_days(work_dir, j, strict)]
+    manifests = [
+        _manifest_for_day(work_dir, day)
+        for day in available_days(work_dir, j, strict, window_days)
+    ]
     if not manifests:
         raise MissingDaysError("No completed daily aggregates are available")
     shard_count = manifests[0].shard_count
@@ -161,15 +173,17 @@ def user_shard_streams(
     ]
 
 
-def cleanup_old_days(work_dir: PathInput, j: date) -> int:
-    """Remove completed daily directories strictly older than J-6."""
+def cleanup_old_days(
+    work_dir: PathInput, j: date, window_days: int = WINDOW_DAYS
+) -> int:
+    """Remove completed daily directories outside the rolling window."""
     root = Path(work_dir) / "daily"
     if not root.exists():
         return 0
     if not root.is_dir():
         raise NotADirectoryError(str(root))
 
-    cutoff = j - timedelta(days=6)
+    cutoff = window_dates(j, window_days)[0]
     removed_dirs = 0
     for entry in root.iterdir():
         if not entry.is_dir() or not _DAILY_DIRECTORY.fullmatch(entry.name):

@@ -19,7 +19,7 @@ from deezer_top50.logutil import (
     timed_rows,
     timed_stage,
 )
-from deezer_top50.models import DEFAULT_SHARDS, TOP_N
+from deezer_top50.models import DEFAULT_SHARDS, TOP_N, WINDOW_DAYS
 from deezer_top50.outputs import write_country_output, write_user_output
 from deezer_top50.topn import RankedRow, top_n_per_key
 from deezer_top50.window import cleanup_old_days, country_stream, user_shard_streams
@@ -37,6 +37,7 @@ class PipelineConfig:
     output_dir: PathInput
     shards: int = DEFAULT_SHARDS
     top_n: int = TOP_N
+    window_days: int = WINDOW_DAYS
     strict: bool = False
     force: bool = False
     keep_all: bool = False
@@ -67,10 +68,12 @@ def _run(day: Date, config: PipelineConfig) -> None:
     date_text = day.strftime("%Y%m%d")
     if config.top_n <= 0:
         raise ValueError(f"top_n must be positive, got {config.top_n}")
+    if config.window_days <= 0:
+        raise ValueError(f"window_days must be positive, got {config.window_days}")
 
     with timed_stage("ingestion"):
         input_dir = Path(config.input_dir)
-        for window_day in window_dates(day):
+        for window_day in window_dates(day, config.window_days):
             log_path = input_dir / f"listen-{window_day:%Y%m%d}.log"
             if log_path.is_file():
                 ingest_day(log_path, config.work_dir, window_day, config.shards, config.force)
@@ -80,7 +83,7 @@ def _run(day: Date, config: PipelineConfig) -> None:
         merged_countries = timed_rows(
             LOGGER,
             "merge",
-            country_stream(config.work_dir, day, config.strict),
+            country_stream(config.work_dir, day, config.strict, config.window_days),
             output_kind="country",
         )
         country_rows = top_n_per_key(merged_countries, config.top_n)
@@ -93,7 +96,11 @@ def _run(day: Date, config: PipelineConfig) -> None:
             merged_users = timed_rows(
                 LOGGER,
                 "merge",
-                _chain_streams(user_shard_streams(config.work_dir, day, config.strict)),
+                _chain_streams(
+                    user_shard_streams(
+                        config.work_dir, day, config.strict, config.window_days
+                    )
+                ),
                 output_kind="user",
             )
             ranked_users = _ranked_stream(top_n_per_key(merged_users, config.top_n), "user")
@@ -103,4 +110,6 @@ def _run(day: Date, config: PipelineConfig) -> None:
     with timed_stage("retention"):
         if not config.keep_all:
             with timed_operation(LOGGER, "retention") as operation:
-                operation.add(removed_dirs=cleanup_old_days(config.work_dir, day))
+                operation.add(
+                    removed_dirs=cleanup_old_days(config.work_dir, day, config.window_days)
+                )

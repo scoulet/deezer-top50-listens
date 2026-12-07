@@ -69,8 +69,10 @@ class DailyManifest:
                 raise ManifestValidationError(f"Manifest field {name!r} must be non-negative")
 
         n_shards = cast(int, raw["n_shards"])
-        if not 1 <= n_shards <= 1024:
-            raise ManifestValidationError("Manifest n_shards must be between 1 and 1024")
+        if not MIN_SHARDS <= n_shards <= MAX_SHARDS:
+            raise ManifestValidationError(
+                f"Manifest n_shards must be between {MIN_SHARDS} and {MAX_SHARDS}"
+            )
 
         return cls(
             date=date_text,
@@ -93,12 +95,12 @@ class DailyManifest:
         }
 
 
-# Requested ranking size.
+# Runtime and data-processing defaults.
 TOP_N = 50
-
-# Rolling window [J-6, J] = 7 days.
 WINDOW_DAYS = 7
-# Default number of user shards. It must remain consistent across days (recorded in `_SUCCESS`)
-# so the rolling window can be merged. 256 shards plus one output file stays below a usual
-# `ulimit -n` of 1024.
+MIN_SHARDS = 1
+MAX_SHARDS = 1024
+# Must remain consistent across days because it is recorded in `_SUCCESS`.
 DEFAULT_SHARDS = 256
+# Bounds live country-cardinality memory while retaining sorted spill files on disk.
+COUNTRY_SPILL_LIMIT = 500_000

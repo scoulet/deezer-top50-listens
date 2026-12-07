@@ -18,13 +18,18 @@ from uuid import uuid4
 from deezer_top50.fsutil import cleanup_stale_partials, staging_dir
 from deezer_top50.layout import daily_dir
 from deezer_top50.logutil import emit, run_context, timed_operation
-from deezer_top50.models import DailyManifest, ManifestValidationError
+from deezer_top50.models import (
+    COUNTRY_SPILL_LIMIT,
+    MAX_SHARDS,
+    MIN_SHARDS,
+    DailyManifest,
+    ManifestValidationError,
+)
 from deezer_top50.parsing import parse_values
 
 PathInput = Union[str, os.PathLike[str]]
 DateInput = Union[Date, str]
 LOGGER = logging.getLogger(__name__)
-COUNTRY_SPILL_LIMIT = 500_000
 CountryRow = tuple[str, int, int]
 
 
@@ -177,8 +182,10 @@ def _ingest_day(
     shards: int,
     force: bool,
 ) -> IngestResult:
-    if not 1 <= shards <= 1024:
-        raise InvalidShardCountError(f"shards must be between 1 and 1024, got {shards}")
+    if not MIN_SHARDS <= shards <= MAX_SHARDS:
+        raise InvalidShardCountError(
+            f"shards must be between {MIN_SHARDS} and {MAX_SHARDS}, got {shards}"
+        )
 
     source = Path(log_path)
     expected_date = _date_name(date)

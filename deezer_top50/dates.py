@@ -5,6 +5,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Union
 
+from deezer_top50.models import WINDOW_DAYS
+
 _LOG_FILENAME = re.compile(r"listen-(\d{8})\.log", re.ASCII)
 
 
@@ -22,6 +24,11 @@ def parse_log_date(path: Union[str, Path]) -> date:
         raise ValueError(f"Invalid calendar date in log filename: {filename!r}") from exc
 
 
-def window_dates(j: date) -> list[date]:
-    """Return the seven dates in the inclusive window [J-6, J], in ascending order."""
-    return [j - timedelta(days=offset) for offset in range(6, -1, -1)]
+def window_dates(j: date, window_days: int = WINDOW_DAYS) -> list[date]:
+    """Return the inclusive rolling window dates in ascending order."""
+    if window_days < 1:
+        raise ValueError(f"window_days must be positive, got {window_days}")
+    return [
+        j - timedelta(days=offset)
+        for offset in range(window_days - 1, -1, -1)
+    ]

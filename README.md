@@ -99,9 +99,10 @@ environment directly.
 --output-dir PATH   final output directory; default: output
 --shards N          number of user shards; default: 256
 --top-n N           ranking size; default: 50
---strict            require all seven daily aggregates
+--window-days N     rolling window size; default: 7
+--strict            require every aggregate in the configured window
 --force             recompute days even when the source is unchanged
---keep-all          disable removal of days before J-6
+--keep-all          disable removal of days before the configured window
 --skip-users        produce only the country ranking
 --log-format FMT    text or json; default: text
 --log-level LEVEL   DEBUG, INFO, WARNING, or ERROR; default: INFO

@@ -8,7 +8,7 @@ from typing import Optional
 
 from deezer_top50.fsutil import PipelineLockError
 from deezer_top50.logutil import configure_logging, flush_logging, reset_logging, run_context
-from deezer_top50.models import DEFAULT_SHARDS, TOP_N
+from deezer_top50.models import DEFAULT_SHARDS, MAX_SHARDS, MIN_SHARDS, TOP_N, WINDOW_DAYS
 from deezer_top50.pipeline import PipelineConfig, run
 from deezer_top50.window import MissingDaysError, ShardMismatchError
 
@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=Path("output"))
     parser.add_argument("--shards", type=int, default=DEFAULT_SHARDS)
     parser.add_argument("--top-n", type=int, default=TOP_N)
+    parser.add_argument("--window-days", type=int, default=WINDOW_DAYS)
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--keep-all", action="store_true")
@@ -45,10 +46,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     configure_logging(level=args.log_level, log_format=args.log_format)
 
-    if not 1 <= args.shards <= 1024:
-        parser.error("--shards must be between 1 and 1024")
+    if not MIN_SHARDS <= args.shards <= MAX_SHARDS:
+        parser.error(f"--shards must be between {MIN_SHARDS} and {MAX_SHARDS}")
     if args.top_n <= 0:
         parser.error("--top-n must be positive")
+    if args.window_days <= 0:
+        parser.error("--window-days must be positive")
 
     config = PipelineConfig(
         input_dir=args.input_dir,
@@ -56,6 +59,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         output_dir=args.output_dir,
         shards=args.shards,
         top_n=args.top_n,
+        window_days=args.window_days,
         strict=args.strict,
         force=args.force,
         keep_all=args.keep_all,
