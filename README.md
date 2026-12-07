@@ -158,10 +158,25 @@ one vendor-neutral JSON object per line for a platform collector. Every pipeline
 and coarse operations report UTC timestamps plus monotonic `duration_ms`. The terminal pipeline
 record includes per-phase durations and ingestion records include valid/invalid counts and throughput.
 
-The pipeline logs boundaries rather than individual rows or shards. Structured JSON can be collected
-by Cloud Logging, Datadog, Grafana/Loki, or an OpenTelemetry collector without adding a vendor SDK to
-the runtime. Failures retain the dedicated exceptions as the control-flow mechanism and add one
-terminal event with a traceback at each timed boundary. See the observability stage in
+The pipeline logs boundaries rather than individual rows or shards. `StreamHandler` flushes each
+record; the CLI also flushes configured handlers explicitly before detaching them. The stdlib
+`configure_logging` boundary accepts an externally owned `logging.Handler`, so an asynchronous or
+vendor handler can be injected without adding a vendor SDK to the pipeline runtime.
+
+Usage by destination:
+
+- **Cloud Logging, Datadog, Loki/Grafana**: run with `--log-format json` and collect stderr with the
+  platform agent, sidecar, or container log driver. Grafana displays logs through a datasource such
+  as Loki; it is not itself a Python sink.
+- **OpenTelemetry**: either collect the JSON stream with an OTel Collector (no Python dependency), or
+  later inject an OTLP/OpenTelemetry `logging.Handler` through `configure_logging`. The handler owns
+  batching and flush semantics.
+- **Prometheus**: logs are not Prometheus metrics. For production SLIs, export selected `duration_ms`,
+  row counts, throughput, and failure events separately as gauges/counters, preferably through an
+  OpenTelemetry metrics adapter or a `/metrics` endpoint. Do not scrape log lines as a metric source.
+
+Failures retain the dedicated exceptions as the control-flow mechanism and add structured failure
+events with traceback information at the operation boundaries. See the observability stage in
 [docs/PLAN.md](docs/PLAN.md).
 
 ## Missing days and retention

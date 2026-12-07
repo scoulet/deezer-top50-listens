@@ -97,8 +97,15 @@ Datadog, or cloud SDK dependency. A platform agent can consume JSON lines from s
 collector-specific formatter can map names such as `severity` or trace correlation without changing
 pipeline call sites.
 
-The final pipeline event contains `stage_durations_ms`. Per-row work is not logged or instrumented;
-keeping the raw loop free of logging calls protects throughput and avoids an unbounded record count.
+The final pipeline event contains `stage_durations_ms`. Phase timing and bounded defaults (such as
+`window_date`) are owned by `logutil`; pipeline code does not call `monotonic()` or format timestamps.
+The CLI explicitly flushes handlers, although `StreamHandler` already flushes each emitted record.
+An externally owned `logging.Handler` can be injected for OpenTelemetry or a vendor adapter; injected
+handlers are flushed and detached but not closed by this package.
+
+Logs can be collected from JSON stderr into Cloud Logging, Datadog, or Loki, but Prometheus requires a
+separate metrics adapter (not log-line scraping). Per-row work is not logged or instrumented; keeping
+the raw loop free of logging calls protects throughput and avoids an unbounded record count.
 
 ## Memory complexity
 

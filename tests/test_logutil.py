@@ -6,7 +6,17 @@ from datetime import datetime
 
 import pytest
 
-from deezer_top50.logutil import configure_logging, emit, run_context, timed_operation
+from deezer_top50.logutil import (
+    configure_logging,
+    emit,
+    flush_logging,
+    log_context,
+    reset_logging,
+    run_context,
+    stage_durations,
+    timed_operation,
+    timed_stage,
+)
 
 
 @pytest.fixture
@@ -73,3 +83,49 @@ def test_run_context_preserves_explicit_identifier(package_logger: logging.Logge
     assert "run_id=outer" in output
     assert "event=pipeline" in output
     assert "status=started" in output
+
+
+def test_context_defaults_and_stage_durations_are_aggregated(
+    package_logger: logging.Logger,
+) -> None:
+    stream = io.StringIO()
+    configure_logging(level="INFO", log_format="json", stream=stream)
+
+    with run_context("run-context"), log_context(window_date="20240107"):
+        with timed_stage("ingestion"):
+            pass
+        assert set(stage_durations()) == {"ingestion"}
+        with timed_operation(package_logger, "pipeline"):
+            pass
+
+    terminal = json.loads(stream.getvalue().splitlines()[-1])
+    assert terminal["window_date"] == "20240107"
+    assert terminal["stage_durations_ms"] == {"ingestion": 0}
+
+
+class _FlushHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.flushed = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        pass
+
+    def flush(self) -> None:
+        self.flushed += 1
+
+
+def test_external_handler_can_be_flushed_without_owning_it(
+    package_logger: logging.Logger,
+) -> None:
+    handler = _FlushHandler()
+    configure_logging(handler=handler)
+
+    with run_context("external-handler"):
+        emit(package_logger, logging.INFO, "pipeline", "started", "started")
+    flush_logging()
+    assert handler.flushed == 1
+
+    reset_logging()
+    assert handler.flushed == 2
+    assert not handler._closed

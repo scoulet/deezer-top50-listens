@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
-from deezer_top50.logutil import configure_logging, reset_logging, run_context
+from deezer_top50.logutil import configure_logging, flush_logging, reset_logging, run_context
 from deezer_top50.models import DEFAULT_SHARDS, TOP_N
 from deezer_top50.pipeline import PipelineConfig, run
 from deezer_top50.window import MissingDaysError, ShardMismatchError
@@ -66,5 +66,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except (MissingDaysError, ShardMismatchError, OSError, ValueError):
         return 1
     finally:
+        flush_logging()
         reset_logging()
     return 0

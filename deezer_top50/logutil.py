@@ -16,6 +16,12 @@ LogFormat = Literal["text", "json"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 Status = Literal["started", "completed", "failed", "skipped"]
 _RUN_ID: ContextVar[Optional[str]] = ContextVar("run_id", default=None)
+_LOG_CONTEXT: ContextVar[Optional[dict[str, object]]] = ContextVar(
+    "log_context", default=None
+)
+_STAGE_DURATIONS: ContextVar[Optional[dict[str, int]]] = ContextVar(
+    "stage_durations", default=None
+)
 _RECORD_FIELDS = {
     "event",
     "status",
@@ -80,58 +86,105 @@ class TextFormatter(logging.Formatter):
         return result
 
 
-class RunIdFilter(logging.Filter):
-    """Attach the current correlation identifier to records."""
+class ContextFilter(logging.Filter):
+    """Attach correlation and bounded run defaults to records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         run_id = _RUN_ID.get()
         if run_id is not None:
             record.run_id = run_id
+        for key, value in (_LOG_CONTEXT.get() or {}).items():
+            if not hasattr(record, key):
+                setattr(record, key, value)
         return True
 
 
 def configure_logging(
-    level: LogLevel = "INFO", log_format: LogFormat = "text", stream: Optional[TextIO] = None
+    level: LogLevel = "INFO",
+    log_format: LogFormat = "text",
+    stream: Optional[TextIO] = None,
+    handler: Optional[logging.Handler] = None,
 ) -> None:
-    """Configure package logging once for a CLI invocation or test."""
+    """Configure stdlib logging, optionally with an externally owned handler."""
     package_logger = logging.getLogger("deezer_top50")
-    handler = logging.StreamHandler(stream if stream is not None else sys.stderr)
-    handler.setFormatter(JsonFormatter() if log_format == "json" else TextFormatter())
-    handler.addFilter(RunIdFilter())
-    handler._deezer_handler = True  # type: ignore[attr-defined]
+    selected_handler = handler or logging.StreamHandler(stream or sys.stderr)
+    if handler is None:
+        selected_handler.setFormatter(JsonFormatter() if log_format == "json" else TextFormatter())
+    selected_handler.addFilter(ContextFilter())
+    selected_handler._deezer_handler = True  # type: ignore[attr-defined]
+    selected_handler._deezer_owned = handler is None  # type: ignore[attr-defined]
 
     for previous in list(package_logger.handlers):
         if getattr(previous, "_deezer_handler", False):
+            previous.flush()
             package_logger.removeHandler(previous)
-            previous.close()
-    package_logger.handlers.append(handler)
+            if getattr(previous, "_deezer_owned", False):
+                previous.close()
+    package_logger.addHandler(selected_handler)
     package_logger.setLevel(level)
     package_logger.propagate = False
 
 
+def flush_logging() -> None:
+    """Flush configured handlers before checkpointing or process handoff."""
+    for handler in logging.getLogger("deezer_top50").handlers:
+        handler.flush()
+
+
 def reset_logging() -> None:
-    """Remove handlers installed by :func:`configure_logging`."""
+    """Flush and detach handlers installed by :func:`configure_logging`."""
     package_logger = logging.getLogger("deezer_top50")
     for handler in list(package_logger.handlers):
         if getattr(handler, "_deezer_handler", False):
+            handler.flush()
             package_logger.removeHandler(handler)
-            handler.close()
+            if getattr(handler, "_deezer_owned", False):
+                handler.close()
     package_logger.propagate = True
 
 
 @contextmanager
 def run_context(run_id: Optional[str] = None) -> Iterator[str]:
-    """Establish one run identifier and preserve it through nested calls."""
+    """Establish one run identifier and duration accumulator."""
     current = _RUN_ID.get()
     if run_id is None and current is not None:
         yield current
         return
     identifier = run_id or uuid4().hex
-    token = _RUN_ID.set(identifier)
+    run_token = _RUN_ID.set(identifier)
+    duration_token = _STAGE_DURATIONS.set({})
     try:
         yield identifier
     finally:
-        _RUN_ID.reset(token)
+        _STAGE_DURATIONS.reset(duration_token)
+        _RUN_ID.reset(run_token)
+
+
+@contextmanager
+def log_context(**fields: object) -> Iterator[None]:
+    """Add bounded defaults to all records emitted in this logical scope."""
+    token = _LOG_CONTEXT.set({**(_LOG_CONTEXT.get() or {}), **fields})
+    try:
+        yield
+    finally:
+        _LOG_CONTEXT.reset(token)
+
+
+@contextmanager
+def timed_stage(name: str) -> Iterator[None]:
+    """Record one aggregate phase without emitting a standalone log event."""
+    started = monotonic()
+    try:
+        yield
+    finally:
+        durations = dict(_STAGE_DURATIONS.get() or {})
+        durations[name] = max(0, int(round((monotonic() - started) * 1000)))
+        _STAGE_DURATIONS.set(durations)
+
+
+def stage_durations() -> dict[str, int]:
+    """Return a snapshot of aggregate phase durations for the current run."""
+    return dict(_STAGE_DURATIONS.get() or {})
 
 
 def emit(
@@ -185,6 +238,8 @@ class TimedOperation:
         traceback: Optional[TracebackType],
     ) -> Optional[bool]:
         fields = {**self._fields, "duration_ms": self.duration_ms}
+        if self._event == "pipeline":
+            fields.setdefault("stage_durations_ms", stage_durations())
         if exc_type is None:
             emit(
                 self._logger,
