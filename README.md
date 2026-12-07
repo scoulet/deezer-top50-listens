@@ -209,6 +209,11 @@ implémentation. Aucun chiffre n’est donc avancé pour ce volume.
 - La rétention concerne les intermédiaires quotidiens, pas les outputs déjà produits.
 - Une future étape dédiée pourra enrichir les logs structurés, la progression, les métriques et les
   corrélations d’exécution sans mélanger ces préoccupations avec le pipeline actuel.
+- `models.py` reste volontairement simple tant que les types partagés sont peu nombreux. Si le projet
+  devient un système plus large avec plusieurs modèles de stream, de manifeste, de fenêtre ou de
+  configuration, il pourra devenir un package `models/` avec des modules tels que `stream.py`,
+  `manifest.py` et `window.py`. Les types internes à un seul sous-système, comme `WindowDayMeta`,
+  resteront de préférence proches de l’algorithme qui les utilise.
 
 ## Arborescence
 

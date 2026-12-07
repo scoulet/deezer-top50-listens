@@ -36,11 +36,11 @@ class MalformedAggregateError(ValueError):
     """Raised when an internal sorted aggregate is malformed."""
 
 
-class DayManifest(NamedTuple):
-    """Daily manifest fields needed for window aggregation."""
+class WindowDayMeta(NamedTuple):
+    """Window date and shard count loaded from its daily manifest."""
 
     day: date
-    shards: int
+    shard_count: int
 
 
 def _read_manifest(marker: Path) -> DailyManifest:
@@ -52,13 +52,13 @@ def _read_manifest(marker: Path) -> DailyManifest:
         raise ValueError(f"Cannot read daily manifest: {marker}") from exc
 
 
-def _manifest_for_day(work_dir: PathInput, day: date) -> DayManifest:
+def _manifest_for_day(work_dir: PathInput, day: date) -> WindowDayMeta:
     marker = success_marker(work_dir, day)
     manifest = _read_manifest(marker)
     expected_date = day.strftime("%Y%m%d")
     if manifest.date != expected_date:
         raise ValueError(f"Manifest date does not match its directory: {marker}")
-    return DayManifest(day, manifest.n_shards)
+    return WindowDayMeta(day, manifest.n_shards)
 
 
 def available_days(
@@ -66,7 +66,7 @@ def available_days(
 ) -> list[date]:
     """Return available completed days in [J-6, J] and validate shard consistency."""
     expected = window_dates(j)
-    present: list[DayManifest] = []
+    present: list[WindowDayMeta] = []
     for day in expected:
         if success_marker(work_dir, day).is_file():
             present.append(_manifest_for_day(work_dir, day))
@@ -84,10 +84,10 @@ def available_days(
             ", ".join(day.strftime("%Y%m%d") for day in missing),
         )
 
-    shard_counts = {item.shards for item in present}
+    shard_counts = {item.shard_count for item in present}
     if len(shard_counts) > 1:
         details = ", ".join(
-            f"{item.day:%Y%m%d}={item.shards}" for item in sorted(present)
+            f"{item.day:%Y%m%d}={item.shard_count}" for item in sorted(present)
         )
         raise ShardMismatchError(f"Inconsistent shard counts in window: {details}")
     return [item.day for item in present]
@@ -149,7 +149,7 @@ def user_shard_streams(
     manifests = [_manifest_for_day(work_dir, day) for day in available_days(work_dir, j, strict)]
     if not manifests:
         raise MissingDaysError("No completed daily aggregates are available")
-    shard_count = manifests[0].shards
+    shard_count = manifests[0].shard_count
     return [
         merge_sum([user_shard_file(work_dir, day.day, shard) for day in manifests])
         for shard in range(shard_count)
