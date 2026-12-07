@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deezer-top50-listens"
+version = "0.1.0"
+description = "Deezer technical test, part 1: daily Top-50 songs per country / per user over a rolling 7-day window (stdlib only)."
+requires-python = ">=3.9"
+# No runtime dependency on purpose: the business code is pure standard-library Python.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.4", "mypy>=1.8"]
+
+[tool.setuptools]
+packages = ["deezer_top50"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "slow: tests lents (mémoire, gros volumes) ; exclus par défaut avec `-m 'not slow'`",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+files = ["deezer_top50"]

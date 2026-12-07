@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Données et artefacts d'exécution : jamais commités
+data/*
+!data/.gitkeep
+work/
+output/
+*.log
+*.tmp
+*.partial-*
+.DS_Store
