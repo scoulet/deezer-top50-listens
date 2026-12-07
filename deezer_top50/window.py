@@ -15,6 +15,7 @@ from typing import IO, NamedTuple, Union
 
 from deezer_top50.dates import window_dates
 from deezer_top50.layout import country_file, success_marker, user_shard_file
+from deezer_top50.logutil import emit
 from deezer_top50.models import DailyManifest, ManifestValidationError
 
 PathInput = Union[str, os.PathLike[str]]
@@ -78,10 +79,14 @@ def available_days(
         formatted = ", ".join(day.strftime("%Y%m%d") for day in missing)
         raise MissingDaysError(f"Required daily aggregates are missing: {formatted}")
     if missing:
-        LOGGER.warning(
-            "Computing window through %s without daily aggregates for %s",
-            j.strftime("%Y%m%d"),
-            ", ".join(day.strftime("%Y%m%d") for day in missing),
+        emit(
+            LOGGER,
+            logging.WARNING,
+            "merge",
+            "skipped",
+            "Computing window without daily aggregates for some required dates",
+            window_date=j.strftime("%Y%m%d"),
+            missing_days=",".join(day.strftime("%Y%m%d") for day in missing),
         )
 
     shard_counts = {item.shard_count for item in present}
@@ -156,15 +161,16 @@ def user_shard_streams(
     ]
 
 
-def cleanup_old_days(work_dir: PathInput, j: date) -> None:
+def cleanup_old_days(work_dir: PathInput, j: date) -> int:
     """Remove completed daily directories strictly older than J-6."""
     root = Path(work_dir) / "daily"
     if not root.exists():
-        return
+        return 0
     if not root.is_dir():
         raise NotADirectoryError(str(root))
 
     cutoff = j - timedelta(days=6)
+    removed_dirs = 0
     for entry in root.iterdir():
         if not entry.is_dir() or not _DAILY_DIRECTORY.fullmatch(entry.name):
             continue
@@ -174,3 +180,5 @@ def cleanup_old_days(work_dir: PathInput, j: date) -> None:
             continue
         if day < cutoff:
             shutil.rmtree(entry)
+            removed_dirs += 1
+    return removed_dirs

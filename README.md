@@ -41,6 +41,9 @@ Strict mode fails if any of the seven days is missing:
 --force             recompute days even when the source is unchanged
 --keep-all          disable removal of days before J-6
 --skip-users        produce only the country ranking
+--log-format FMT    text or json; default: text
+--log-level LEVEL   DEBUG, INFO, WARNING, or ERROR; default: INFO
+--run-id ID         optional correlation identifier; generated otherwise
 ```
 
 Outputs retain the contractual names `country_top50_YYYYMMDD.txt` and
@@ -148,6 +151,19 @@ available with `--force`.
 On failure, staging data is removed and a previous result can be restored. Both final outputs are
 deterministic, including shard order and tie-breaking.
 
+## Operational logging
+
+Logs are written to stderr. `--log-format text` is intended for local use; `--log-format json` emits
+one vendor-neutral JSON object per line for a platform collector. Every pipeline run has a `run_id`,
+and coarse operations report UTC timestamps plus monotonic `duration_ms`. The terminal pipeline
+record includes per-phase durations and ingestion records include valid/invalid counts and throughput.
+
+The pipeline logs boundaries rather than individual rows or shards. Structured JSON can be collected
+by Cloud Logging, Datadog, Grafana/Loki, or an OpenTelemetry collector without adding a vendor SDK to
+the runtime. Failures retain the dedicated exceptions as the control-flow mechanism and add one
+terminal event with a traceback at each timed boundary. See the observability stage in
+[docs/PLAN.md](docs/PLAN.md).
+
 ## Missing days and retention
 
 By default, a missing day other than J produces a warning and the computation uses the completed days
@@ -180,6 +196,9 @@ Measurements collected locally on the 1,999,998-row file provided in `data/`:
 - Python peak RSS: 216,367,104 bytes, or approximately 206.3 MiB;
 - observed `/usr/bin/time` run: 6.45 seconds and approximately 338,152 rows/s;
 - peak RSS reported during that benchmark: 217,481,216 bytes.
+- after adding boundary logging, a repeat measured 5.835 seconds and 342,757 rows/s for ingestion;
+  `/usr/bin/time` reported 6.37 seconds total and 218,562,560 bytes peak RSS. This is within normal
+  run-to-run variation of the 338,152 rows/s baseline and adds no measurable per-row logging cost.
 
 The synthetic 30-million-row benchmark is prepared but was not run during this implementation. No
 figures are therefore claimed for that volume.
@@ -206,8 +225,8 @@ figures are therefore claimed for that volume.
 - The source fingerprint relies on size plus `mtime_ns`. It detects ordinary changes without rereading
   the log but is not a cryptographic hash when both values are preserved during a modification.
 - Retention applies to daily intermediates, not previously produced outputs.
-- A future dedicated stage could add structured logs, progress metrics, and execution correlation
-  without mixing those concerns into the current pipeline.
+- Stage 7bis now provides coarse structured logs and execution correlation. Vendor-specific metrics,
+  traces, dashboards, and distributed transport remain deployment concerns.
 - `models.py` intentionally remains simple while there are few shared types. If the project becomes a
   larger system with multiple stream, manifest, window, or configuration models, it can become a
   `models/` package containing modules such as `stream.py`, `manifest.py`, and `window.py`. Types

@@ -40,6 +40,7 @@ output/user_top50_YYYYMMDD.txt
 | Retention | Remove entries strictly older than J-6 after success | Retain the useful window without touching raw logs |
 | User order | Shard, then ascending `user_id` | Deterministic output |
 | Corrupt rows | Invalid raw rows are counted and ignored | Parsing failures do not make the entire file unusable |
+| Logging | Stdlib text/JSON-lines logging at operation boundaries, with `run_id` and monotonic durations | Operational diagnosis without vendor coupling or per-row overhead |
 
 ## Daily aggregate formats
 
@@ -84,6 +85,21 @@ user_id|sng1:n1,sng2:n2,...
 At most `N` songs are emitted per key, 50 by default. They are ordered by decreasing count, then
 increasing `song_id`.
 
+## Operational logging
+
+`deezer_top50.logutil` owns handler setup, text/JSON formatting, `run_id` propagation, and timed
+operation events. Business modules emit only stable semantic events (`pipeline`, `ingestion`,
+`merge`, `ranking`, `output`, and `retention`) with bounded fields.
+
+Wall-clock `timestamp` values are UTC RFC 3339; durations use `time.monotonic()` because system-clock
+adjustments must not affect latency diagnosis. The standard-library runtime has no OpenTelemetry,
+Datadog, or cloud SDK dependency. A platform agent can consume JSON lines from stderr, while a future
+collector-specific formatter can map names such as `severity` or trace correlation without changing
+pipeline call sites.
+
+The final pipeline event contains `stage_durations_ms`. Per-row work is not logged or instrumented;
+keeping the raw loop free of logging calls protects throughput and avoids an unbounded record count.
+
 ## Memory complexity
 
 - Parsing: O(1) per row.
@@ -104,6 +120,11 @@ Observed result on 1,999,998 rows with 256 shards:
 - memory-test threshold: 800 MiB;
 - observed benchmark run: 6.45 seconds, approximately 338,152 rows/s;
 - peak RSS reported by `/usr/bin/time`: 217,481,216 bytes.
+
+After Stage 7bis logging was added, a repeat measured 5.835 seconds and 342,757 rows/s for ingestion,
+with 6.37 seconds total and 218,562,560 bytes peak RSS from `/usr/bin/time`. The ingestion throughput
+is above the 338,152 rows/s baseline, within ordinary run-to-run variation; no per-row logging call
+was added.
 
 These results do not guarantee the same behavior for a more diverse real-world distribution. The
 planned fallback is to spill country pairs into shards, then aggregate, sort, and merge each shard
@@ -127,5 +148,5 @@ remains inline until a genuinely interchangeable second strategy is required.
 - spill country data if cardinality or actual RSS requires it;
 - bounded multiprocessing per user shard;
 - a stronger source hash if the hashing cost is acceptable;
-- advanced logging configuration, progress metrics, and execution correlation in a stage separate
-  from the business algorithm.
+- vendor-specific metrics, traces, dashboards, exporters, and distributed transport on top of the
+  existing JSON-lines contract.

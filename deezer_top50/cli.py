@@ -1,17 +1,15 @@
 """Command-line interface for the Deezer Top-N pipeline."""
 
 import argparse
-import logging
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
+from deezer_top50.logutil import configure_logging, reset_logging, run_context
 from deezer_top50.models import DEFAULT_SHARDS, TOP_N
 from deezer_top50.pipeline import PipelineConfig, run
 from deezer_top50.window import MissingDaysError, ShardMismatchError
-
-LOGGER = logging.getLogger(__name__)
 
 
 def _parse_date(value: str) -> date:
@@ -33,13 +31,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--keep-all", action="store_true")
     parser.add_argument("--skip-users", action="store_true")
+    parser.add_argument("--log-format", choices=("text", "json"), default="text")
+    parser.add_argument(
+        "--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="INFO"
+    )
+    parser.add_argument("--run-id")
     return parser
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    configure_logging(level=args.log_level, log_format=args.log_format)
 
     if not 1 <= args.shards <= 1024:
         parser.error("--shards must be between 1 and 1024")
@@ -58,8 +61,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         skip_users=args.skip_users,
     )
     try:
-        run(args.date, config)
-    except (MissingDaysError, ShardMismatchError, OSError, ValueError) as exc:
-        LOGGER.error("Pipeline failed: %s", exc)
+        with run_context(args.run_id):
+            run(args.date, config)
+    except (MissingDaysError, ShardMismatchError, OSError, ValueError):
         return 1
+    finally:
+        reset_logging()
     return 0

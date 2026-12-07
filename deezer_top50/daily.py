@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from deezer_top50.fsutil import cleanup_stale_partials, staging_dir
 from deezer_top50.layout import daily_dir
+from deezer_top50.logutil import emit, run_context, timed_operation
 from deezer_top50.models import DailyManifest, ManifestValidationError
 from deezer_top50.parsing import parse_values
 
@@ -126,6 +127,17 @@ def ingest_day(
     force: bool = False,
 ) -> IngestResult:
     """Ingest a raw daily log into sorted country and user shard aggregates."""
+    with run_context():
+        return _ingest_day(log_path, work_dir, date, shards, force)
+
+
+def _ingest_day(
+    log_path: PathInput,
+    work_dir: PathInput,
+    date: DateInput,
+    shards: int,
+    force: bool,
+) -> IngestResult:
     if not 1 <= shards <= 1024:
         raise InvalidShardCountError(f"shards must be between 1 and 1024, got {shards}")
 
@@ -140,69 +152,79 @@ def ingest_day(
             marker, expected_date, shards, source_size, source_mtime_ns
         )
         if existing is not None:
-            LOGGER.info("Skipping unchanged daily log %s", source)
+            emit(
+                LOGGER,
+                logging.INFO,
+                "ingestion",
+                "skipped",
+                "Unchanged daily log skipped",
+                day=expected_date,
+                shard_count=shards,
+                valid_lines=existing.valid_lines,
+                invalid_lines=existing.invalid_lines,
+                duration_ms=0,
+            )
             return existing
 
-    started = monotonic()
-    valid_lines = 0
-    invalid_lines = 0
-    country_counts: dict[tuple[str, int], int] = defaultdict(int)
-    parent = final.parent
-    cleanup_stale_partials(parent)
+    with timed_operation(
+        LOGGER, "ingestion", day=expected_date, shard_count=shards
+    ) as operation:
+        started = monotonic()
+        valid_lines = 0
+        invalid_lines = 0
+        country_counts: dict[tuple[str, int], int] = defaultdict(int)
+        cleanup_stale_partials(final.parent)
 
-    backup = final.parent / f".{final.name}.previous-{uuid4().hex}"
-    had_previous = False
+        backup = final.parent / f".{final.name}.previous-{uuid4().hex}"
+        had_previous = False
 
-    try:
-        with staging_dir(final) as staging:
-            with ExitStack() as stack:
-                buckets = _open_buckets(staging, shards, stack)
-                # Replacement keeps unexpected bytes countable during a large ingestion.
-                with source.open("r", encoding="utf-8", errors="replace") as source_file:
-                    for row in source_file:
-                        record = parse_values(row)
-                        if record is None:
-                            invalid_lines += 1
-                            continue
-                        valid_lines += 1
-                        # Keep this inline to avoid millions of extra function calls per daily log.
-                        country_counts[(record.country, record.track_id)] += 1
-                        buckets[record.user_id % shards].write(
-                            f"{record.user_id}|{record.track_id}\n"
-                        )
+        try:
+            with staging_dir(final) as staging:
+                with ExitStack() as stack:
+                    buckets = _open_buckets(staging, shards, stack)
+                    # Replacement keeps unexpected bytes countable during a large ingestion.
+                    with source.open("r", encoding="utf-8", errors="replace") as source_file:
+                        for row in source_file:
+                            record = parse_values(row)
+                            if record is None:
+                                invalid_lines += 1
+                                continue
+                            valid_lines += 1
+                            # Keep this inline to avoid millions of extra calls in the hot path.
+                            country_counts[(record.country, record.track_id)] += 1
+                            buckets[record.user_id % shards].write(
+                                f"{record.user_id}|{record.track_id}\n"
+                            )
 
-            for shard in range(shards):
-                _write_user_shard(staging, shard)
-            _write_country_file(staging, country_counts)
-            _write_manifest(
-                staging,
-                expected_date,
-                shards,
-                valid_lines,
-                invalid_lines,
-                source_size,
-                source_mtime_ns,
-            )
+                for shard in range(shards):
+                    _write_user_shard(staging, shard)
+                _write_country_file(staging, country_counts)
+                _write_manifest(
+                    staging,
+                    expected_date,
+                    shards,
+                    valid_lines,
+                    invalid_lines,
+                    source_size,
+                    source_mtime_ns,
+                )
 
-            # Keep the completed result visible until the staged replacement is ready.
-            had_previous = final.exists()
+                # Keep the completed result visible until the staged replacement is ready.
+                had_previous = final.exists()
+                if had_previous:
+                    os.replace(final, backup)
+        except BaseException:
+            if had_previous and backup.exists() and not final.exists():
+                os.replace(backup, final)
+            raise
+        else:
             if had_previous:
-                os.replace(final, backup)
-    except BaseException:
-        if had_previous and backup.exists() and not final.exists():
-            os.replace(backup, final)
-        raise
-    else:
-        if had_previous:
-            shutil.rmtree(backup)
+                shutil.rmtree(backup)
 
-    elapsed = max(monotonic() - started, 1e-9)
-    LOGGER.info(
-        "Ingested %s: %d lines read, %d valid, %d invalid, %.0f lines/s",
-        source,
-        valid_lines + invalid_lines,
-        valid_lines,
-        invalid_lines,
-        (valid_lines + invalid_lines) / elapsed,
-    )
+        elapsed = max(monotonic() - started, 1e-9)
+        operation.add(
+            valid_lines=valid_lines,
+            invalid_lines=invalid_lines,
+            throughput_rows_s=int((valid_lines + invalid_lines) / elapsed),
+        )
     return IngestResult(False, valid_lines, invalid_lines)
