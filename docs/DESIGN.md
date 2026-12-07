@@ -1,64 +1,64 @@
 # Design
 
-## Flux
+## Flow
 
 ```text
 listen-YYYYMMDD.log
-        |  une seule passe
+        |  one pass
         v
 work/daily/YYYYMMDD.partial-<pid>/
-  |-- country.tsv                    country|song|count, trié
-  |-- users-shard-000.tsv            user|song|count, trié
+  |-- country.tsv                    country|song|count, sorted
+  |-- users-shard-000.tsv            user|song|count, sorted
   |-- ...
-  `-- _SUCCESS                       manifeste JSON
-        |  renommage du dossier
+  `-- _SUCCESS                       JSON manifest
+        |  directory rename
         v
 work/daily/YYYYMMDD/
-        |  heapq.merge + somme des doublons
+        |  heapq.merge + duplicate sum
         v
-flux [J-6, J] : (clé, chanson, count)
+[J-6, J] stream: (key, song, count)
         |  heapq.nsmallest(N)
         v
 output/country_top50_YYYYMMDD.txt
 output/user_top50_YYYYMMDD.txt
 ```
 
-## Décisions
+## Decisions
 
-| Sujet | Décision | Pourquoi |
+| Topic | Decision | Reason |
 |---|---|---|
-| Une passe sur le brut | Chaque ligne valide alimente les agrégats pays et le spill utilisateur | Éviter de parser deux fois environ 30 M de lignes/jour |
-| Intermédiaires triés | Fichiers `clé\|song\|count` triés par `(clé, chanson)` | Fusion streaming entre sept jours avec `heapq.merge` |
-| Top-N | `heapq.nsmallest(N, key=(-count, song_id))`, N = 50 par défaut | Départage déterministe et mémoire O(N) par clé |
-| Shards | `user_id % N`, N = 256 par défaut | Aggrégation utilisateur shard par shard et mémoire bornée |
-| Cohérence | `n_shards` est écrit dans `_SUCCESS` et vérifié dans la fenêtre | Ne jamais fusionner des répartitions incompatibles |
-| Idempotence | Staging frère du final, puis renommage ; sorties via temporaire + `os.replace` | Aucun état final partiel et re-run identique à l’octet |
-| Durabilité | `flush()` et `fsync()` avant publication | Réduire le risque de sortie incomplète après panne |
-| Skip | Fingerprint source par `(taille, mtime_ns)` dans `_SUCCESS` | Éviter de relire un log déjà ingéré et inchangé |
-| Force | `--force` recalcule le résultat même si le fingerprint correspond | Recalcul explicite et réversible |
-| Jours manquants | Avertissement sauf pour J ; `--strict` exige les sept jours | Tolérance opérationnelle sans masquer l’absence du jour cible |
-| Rétention | Suppression strictement antérieure à J-6 après succès | Conserver la fenêtre utile sans toucher aux logs bruts |
-| Ordre users | Shard, puis `user_id` croissant | Sortie déterministe |
-| Corrupteurs | Les lignes brutes invalides sont comptées et ignorées | Les erreurs de parsing ne rendent pas tout le fichier inutilisable |
+| One pass over raw input | Each valid row feeds country aggregates and the user spill | Avoid parsing about 30M rows/day twice |
+| Sorted intermediates | Files `key\|song\|count` sorted by `(key, song)` | Streaming merge across seven days with `heapq.merge` |
+| Top-N | `heapq.nsmallest(N, key=(-count, song_id))`, N = 50 by default | Deterministic tie-breaking and O(N) memory per key |
+| Shards | `user_id % N`, N = 256 by default | Aggregate users shard by shard with bounded memory |
+| Consistency | `n_shards` is stored in `_SUCCESS` and checked across the window | Never merge incompatible distributions |
+| Idempotence | Staging next to the final directory, then rename; outputs via temporary file + `os.replace` | No partially visible final state and byte-identical reruns |
+| Durability | `flush()` and `fsync()` before publication | Reduce the risk of incomplete output after a failure |
+| Skip | Source fingerprint `(size, mtime_ns)` in `_SUCCESS` | Avoid rereading an ingested and unchanged log |
+| Force | `--force` recomputes even when the fingerprint matches | Explicit, reversible recomputation |
+| Missing days | Warning except for J; `--strict` requires all seven days | Operational tolerance without hiding a missing target day |
+| Retention | Remove entries strictly older than J-6 after success | Retain the useful window without touching raw logs |
+| User order | Shard, then ascending `user_id` | Deterministic output |
+| Corrupt rows | Invalid raw rows are counted and ignored | Parsing failures do not make the entire file unusable |
 
-## Format des agrégats quotidiens
+## Daily aggregate formats
 
-`country.tsv` contient une ligne par couple :
+`country.tsv` contains one row per pair:
 
 ```text
 country|song_id|count
 ```
 
-`users-shard-XXX.tsv` contient une ligne par couple :
+`users-shard-XXX.tsv` contains one row per pair:
 
 ```text
 user_id|song_id|count
 ```
 
-Les deux formats sont triés. Les buckets utilisateur temporaires contiennent des événements non
-agrégés et sont supprimés après la création de leur shard.
+Both formats are sorted. Temporary user buckets contain unaggregated events and are deleted after their
+shard is created.
 
-## Manifeste `_SUCCESS`
+## `_SUCCESS` manifest
 
 ```json
 {
@@ -71,61 +71,61 @@ agrégés et sont supprimés après la création de leur shard.
 }
 ```
 
-Sa présence dans le répertoire final signifie que tous les agrégats attendus ont été produits. Un
-manifeste illisible ou incohérent ne donne pas lieu à un skip.
+Its presence in the final directory means that all expected aggregates have been produced. An unreadable
+or inconsistent manifest does not qualify for a skip.
 
-## Formats de sortie
+## Output formats
 
 ```text
 country|sng1:n1,sng2:n2,...
 user_id|sng1:n1,sng2:n2,...
 ```
 
-Au plus `N` chansons sont émises par clé, 50 par défaut. Leur ordre est décroissant sur le count, puis
-croissant sur `song_id`.
+At most `N` songs are emitted per key, 50 by default. They are ordered by decreasing count, then
+increasing `song_id`.
 
-## Complexité mémoire
+## Memory complexity
 
-- Parsing : O(1) par ligne.
-- Pays du jour : O(couples pays/chanson distincts).
-- Utilisateurs : O(couples utilisateur/chanson) dans le shard courant seulement.
-- Fusion : O(fichiers ouverts), soit au plus sept lignes actives par flux dans la fenêtre courante.
-- Top-N : O(N) par clé.
+- Parsing: O(1) per row.
+- Daily country data: O(distinct country/song pairs).
+- Users: O(user/song pairs) in the current shard only.
+- Merge: O(open files), or at most seven active rows per stream in the current window.
+- Top-N: O(N) per key.
 
-## Hypothèse pays et résultat mesuré
+## Country assumption and measured result
 
-L’implémentation part de l’hypothèse que les couples pays/chanson du jour tiennent en RAM. Cette
-hypothèse est mesurée par un test lent sur le sample réel dans un sous-processus isolé.
+The implementation assumes that the day's country/song pairs fit in RAM. A slow test measures this
+assumption on the real sample in an isolated subprocess.
 
-Résultat observé sur 1 999 998 lignes, avec 256 shards :
+Observed result on 1,999,998 rows with 256 shards:
 
-- 1 999 956 valides et 42 invalides ;
-- RSS maximal `ru_maxrss` : 216 367 104 octets, environ 206,3 MiB ;
-- seuil du test mémoire : 800 MiB ;
-- exécution benchmark observée : 6,45 s, environ 338 152 lignes/s ;
-- RSS maximal rapporté par `/usr/bin/time` : 217 481 216 octets.
+- 1,999,956 valid and 42 invalid rows;
+- peak `ru_maxrss`: 216,367,104 bytes, approximately 206.3 MiB;
+- memory-test threshold: 800 MiB;
+- observed benchmark run: 6.45 seconds, approximately 338,152 rows/s;
+- peak RSS reported by `/usr/bin/time`: 217,481,216 bytes.
 
-Ces résultats ne préjugent pas d’une distribution réelle plus diverse. Le repli prévu est de spiller
-les couples pays dans des shards, puis d’agréger, trier et fusionner chaque shard séquentiellement
-comme pour les utilisateurs. Le seuil de décision conservateur proposé est environ 600 MiB pour
-laisser de la marge au plafond de 1 Go.
+These results do not guarantee the same behavior for a more diverse real-world distribution. The
+planned fallback is to spill country pairs into shards, then aggregate, sort, and merge each shard
+sequentially, as with users. The proposed conservative decision threshold is approximately 600 MiB to
+leave room below the 1 GB ceiling.
 
-Le benchmark de 30 M de lignes synthétiques est scripté mais n’a pas été exécuté dans cette
-implémentation ; aucun résultat chiffré n’est supposé pour ce volume.
+The synthetic 30M-row benchmark is scripted but was not run during this implementation; no numerical
+result is assumed for that volume.
 
-## Alternativement écarté
+## Rejected alternative
 
-Une lecture naïve globale avec `Counter` pour les utilisateurs nécessiterait trop de mémoire. Une
-seconde passe du brut réduirait peut-être le pic, mais augmenterait fortement le coût I/O sur environ
-30 M de lignes par jour. Le spill utilisateur en une passe est donc retenu.
+A naive global `Counter` for all users would require too much memory. A second raw-input pass might
+reduce peak memory, but would significantly increase I/O cost for about 30M rows per day. A one-pass user
+spill is therefore retained.
 
-Une fonction appelée pour chaque incrément de compteur ajouterait des appels Python dans le hot path.
-L’incrément reste inline tant qu’aucune seconde stratégie réellement interchangeable n’est requise.
+Calling a function for every counter increment would add Python calls to the hot path. The increment
+remains inline until a genuinely interchangeable second strategy is required.
 
-## Évolutions possibles
+## Possible improvements
 
-- spill pays si la cardinalité ou le pic RSS réel l’exige ;
-- multiprocessing borné par shard utilisateur ;
-- fingerprint plus fort par hash, si le coût de hachage est acceptable ;
-- configuration avancée des logs, métriques de progression et corrélation des exécutions dans une
-  étape distincte de l’algorithme métier.
+- spill country data if cardinality or actual RSS requires it;
+- bounded multiprocessing per user shard;
+- a stronger source hash if the hashing cost is acceptable;
+- advanced logging configuration, progress metrics, and execution correlation in a stage separate
+  from the business algorithm.

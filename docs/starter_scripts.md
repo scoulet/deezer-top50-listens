@@ -1,8 +1,8 @@
-# Scripts de départ (référence)
+# Starter scripts (reference)
 
-Base de travail d'origine, à intégrer et refactorer (voir [PLAN.md](PLAN.md)). Points à corriger :
-dataclass frozen trop lent en hot path, `parse_date_path` trop permissif, `compute_top_country_daily`
-non trié et sans top, `spill_records_n_files` sans nettoyage ni atomicité.
+Original working base to integrate and refactor (see [PLAN.md](PLAN.md)). Issues to fix: frozen dataclass
+too slow in the hot path, `parse_date_path` too permissive, `compute_top_country_daily` unsorted and
+without a top-N limit, and `spill_records_n_files` without cleanup or atomicity.
 
 ```python
 from collections import defaultdict
@@ -53,7 +53,7 @@ def parse_date_path(path: str) -> str:
     stem = path.split("/")[-1].split(".")[0]
     digits = "".join(ch for ch in stem if ch.isdigit())
     if len(digits) < 8:
-        raise ValueError(f"Impossible d'extraire une date YYYYMMDD depuis : {path}")
+        raise ValueError(f"Unable to extract a YYYYMMDD date from: {path}")
     return digits[:8]
 
 
@@ -90,7 +90,7 @@ def spill_records_n_files(
     n: int = 100,
 ) -> list[str]:
     if n <= 0:
-        raise ValueError("n doit être strictement positif")
+        raise ValueError("n must be strictly positive")
 
     os.makedirs(tmp_dir, exist_ok=True)
     bucket_paths = [
