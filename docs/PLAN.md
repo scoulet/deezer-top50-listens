@@ -101,78 +101,17 @@ separate from assumptions, limitations and future work (multiprocessing per shar
 STAGE 7. Write the complete README and complete docs/DESIGN.md. Run `make check`. Use factual language and no unmeasured figures.
 ```
 
-## Stage 7bis: operational logging (minimal, vendor-neutral)
+## Stage 7bis: operational logging (minimal, simplified)
 
-### Goals
+Implemented, then deliberately reduced: the first version (stage durations, scoped log context,
+handler injection, per-stream timing, about 280 lines) is preserved on the `logger-plus` branch.
 
-Make a run diagnosable (what failed, what was slow) without noisy hot-path logging and without coupling
-the business code to a monitoring vendor. The assignment values a simple, clean, easy-to-understand
-solution, so this stage is deliberately small. Vendor integrations are deferred and documented only.
-
-1. Timestamp every record (UTC, RFC 3339, milliseconds).
-2. Identify the stage that failed or was slow, with its `run_id` and target date.
-3. Emit a stable structured contract (JSON lines) that collectors can ingest without code changes.
-4. Encapsulate all of it in one module, `logutil.py`.
-
-### Design
-
-- Stdlib `logging` is the only API used by business code. No new runtime dependency.
-- Two formats: human-readable text (local default) and one JSON object per line (collectors).
-  Logs go to stderr; the platform (Cloud Logging, Datadog agent, Loki, a Kubernetes log driver) does
-  the collection. No `--log-file`, no custom sink protocol: a `logging.Handler` is already the plug-in point.
-- Timestamps answer "when" (wall clock, UTC); `time.monotonic()` answers "how long" (`duration_ms`).
-- `run_id` is generated per invocation (optionally supplied by an orchestrator) and attached to every
-  record through `contextvars` plus a `logging.Filter`. Python 3.9 compatible (`timezone.utc`).
-- Event model kept small: an `event` field (`pipeline`, `ingestion`, `merge`, `ranking`, `output`,
-  `retention`) and a `status` field (`started`, `completed`, `failed`, `skipped`).
-- Bounded attributes only: `day`, `window_date`, `valid_lines`, `invalid_lines`, `duration_ms`,
-  `throughput_rows_s`, `shard_count`, `rows`. Never raw rows; no per-row or per-shard INFO logs
-  (shard detail at DEBUG).
-- A timed-operation context manager (`logutil.timed("ingestion", day=...)`) emits started/completed/failed
-  and the duration. On failure it logs exactly one record with exception type and traceback, then
-  re-raises the original exception (no duplicate stack traces below it).
-- Final `pipeline.completed` record includes `stage_durations_ms`: one log line answers "which stage
-  was slow?" without any dashboard.
-- Field names follow OpenTelemetry conventions where they exist. Mapping to vendor field names
-  (GCP `severity` and `logging.googleapis.com/trace`, Datadog `status` and `dd.trace_id`) belongs to a
-  formatter variant or collector configuration, not to the pipeline. A `trace_id` is an optional field
-  with no plumbing.
-- Hot-path guard: the measured ingestion baseline is about 338k rows/s (sample, one core). Any progress
-  reporting must not add per-row work (no per-row modulo or function call); re-run `scripts/bench.sh`
-  after instrumenting and report the before/after throughput.
-
-### CLI
-
-- `--log-format {text,json}` (default `text`)
-- `--log-level {DEBUG,INFO,WARNING,ERROR}` (default `INFO`)
-- optional `--run-id`; otherwise generated.
-
-### Tests and acceptance criteria
-
-- Text and JSON records carry a UTC RFC 3339 timestamp; JSON parses line by line.
-- A run emits one `pipeline` started record and one terminal completed or failed record, same `run_id`.
-- `duration_ms` is non-negative on success and failure.
-- A simulated write error yields one failure record with traceback and the original exception propagates.
-- Skip, force, missing-day and retention paths are distinguishable by fields, not prose.
-- A default 256-shard run does not flood INFO output.
-- Tests capture handlers (no dependence on terminal formatting); `make check` stays deterministic.
-
-### Non-goals
-
-- Dashboards, telemetry server, mandatory OpenTelemetry/Datadog/GCP SDK, OTLP exporter by default.
-- Distributed tracing, metrics duplicated from logs, vendor-specific resource attributes.
-- Path redaction or normalization.
-- Replacing domain exceptions with log messages.
-
-### Expected files
-
-`deezer_top50/logutil.py`, `cli.py`, `pipeline.py`, `daily.py`, `window.py`, `outputs.py`,
-`tests/test_logutil.py`, `tests/test_logging_integration.py`, README and DESIGN (short section).
-
-```
-STAGE 7bis. Implement logutil.py and instrument only the boundaries above. Add the tests. Re-run
-scripts/bench.sh and compare throughput with the 338k rows/s baseline. Run `make check`.
-```
+- One module, `logutil.py`: text/JSON formatters, `run_id` via `contextvars`, `timed_operation`.
+- Boundary events only: `pipeline` and `ingestion` (started/completed/failed, `duration_ms`, counts,
+  throughput), plus skipped-day, missing-day and retention records. No per-row or per-shard logs.
+- Failure: inner boundaries log a `failed` event; the CLI logs the traceback once.
+- CLI: `--log-format {text,json}`, `--log-level`, `--run-id`.
+- Non-goals: vendor SDKs, metrics, tracing, dashboards.
 
 ## Stage 8: Part 2 architecture (design only, no code)
 
@@ -209,7 +148,7 @@ infrastructure and language; no budget limit.
    patterns, to be discussed with trade-offs.
 7. **Orchestration and idempotence**: a scheduler (e.g. Airflow/Cloud Composer) runs one day at a time;
    reruns overwrite one partition; backfills are the same job over a date range.
-8. **Observability**: reuse the Stage 7bis event contract (JSON logs on stdout, `run_id`, stage durations,
+8. **Observability**: reuse the Stage 7bis event contract (JSON logs, `run_id`, durations,
    valid/invalid counts) plus data-quality checks and freshness/SLA alerts.
 
 ### Questions to settle in the document

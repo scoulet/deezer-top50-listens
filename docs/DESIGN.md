@@ -40,7 +40,7 @@ output/user_top50_YYYYMMDD.txt
 | Retention | Remove entries strictly older than J-6 after success | Retain the useful window without touching raw logs |
 | User order | Shard, then ascending `user_id` | Deterministic output |
 | Corrupt rows | Invalid raw rows are counted and ignored | Parsing failures do not make the entire file unusable |
-| Logging | Stdlib text/JSON-lines logging at operation boundaries, with `run_id` and monotonic durations | Operational diagnosis without vendor coupling or per-row overhead |
+| Logging | Stdlib text/JSON-lines logging at operation boundaries, with `run_id` and durations | Operational diagnosis without vendor coupling or per-row overhead |
 
 ## Daily aggregate formats
 
@@ -87,25 +87,15 @@ increasing `song_id`.
 
 ## Operational logging
 
-`deezer_top50.logutil` owns handler setup, text/JSON formatting, `run_id` propagation, and timed
-operation events. Business modules emit only stable semantic events (`pipeline`, `ingestion`,
-`merge`, `ranking`, `output`, and `retention`) with bounded fields.
+`deezer_top50.logutil` (about 120 lines) provides text/JSON formatters, a `run_id` propagated with
+`contextvars`, and one `timed_operation` context manager. Business modules emit only boundary events
+(`pipeline`, `ingestion`, `merge`, `retention`) with bounded fields, through plain `logging` calls.
 
-Wall-clock `timestamp` values are UTC RFC 3339; durations use `time.monotonic()` because system-clock
-adjustments must not affect latency diagnosis. The standard-library runtime has no OpenTelemetry,
-Datadog, or cloud SDK dependency. A platform agent can consume JSON lines from stderr, while a future
-collector-specific formatter can map names such as `severity` or trace correlation without changing
-pipeline call sites.
-
-The final pipeline event contains `stage_durations_ms`. Phase timing and bounded defaults (such as
-`window_date`) are owned by `logutil`; pipeline code does not call `monotonic()` or format timestamps.
-The CLI explicitly flushes handlers, although `StreamHandler` already flushes each emitted record.
-An externally owned `logging.Handler` can be injected for OpenTelemetry or a vendor adapter; injected
-handlers are flushed and detached but not closed by this package.
-
-Logs can be collected from JSON stderr into Cloud Logging, Datadog, or Loki, but Prometheus requires a
-separate metrics adapter (not log-line scraping). Per-row work is not logged or instrumented; keeping
-the raw loop free of logging calls protects throughput and avoids an unbounded record count.
+Timestamps are UTC RFC 3339; durations use `time.monotonic()` so that clock adjustments cannot
+distort them. Nested boundaries log a `failed` event without traceback; the CLI logs the traceback once.
+The raw loop contains no logging call: per-row work would cost throughput and produce an unbounded
+number of records. Richer instrumentation (stage durations, handler injection, per-stream timing)
+is intentionally left out and lives on the `logger-plus` branch.
 
 ## Memory complexity
 

@@ -231,31 +231,15 @@ deterministic, including shard order and tie-breaking.
 
 ## Operational logging
 
-Logs are written to stderr. `--log-format text` is intended for local use; `--log-format json` emits
-one vendor-neutral JSON object per line for a platform collector. Every pipeline run has a `run_id`,
-and coarse operations report UTC timestamps plus monotonic `duration_ms`. The terminal pipeline
-record includes per-phase durations and ingestion records include valid/invalid counts and throughput.
+Logging is deliberately minimal and uses only the standard library. Logs go to stderr:
+`--log-format text` for local use, `--log-format json` for one JSON object per line that any platform
+collector (Cloud Logging, Datadog agent, Loki, OpenTelemetry Collector) can ingest without code changes.
+Every record carries a UTC timestamp and a `run_id` (`--run-id`, or generated).
 
-The pipeline logs boundaries rather than individual rows or shards. `StreamHandler` flushes each
-record; the CLI also flushes configured handlers explicitly before detaching them. The stdlib
-`configure_logging` boundary accepts an externally owned `logging.Handler`, so an asynchronous or
-vendor handler can be injected without adding a vendor SDK to the pipeline runtime.
-
-Usage by destination:
-
-- **Cloud Logging, Datadog, Loki/Grafana**: run with `--log-format json` and collect stderr with the
-  platform agent, sidecar, or container log driver. Grafana displays logs through a datasource such
-  as Loki; it is not itself a Python sink.
-- **OpenTelemetry**: either collect the JSON stream with an OTel Collector (no Python dependency), or
-  later inject an OTLP/OpenTelemetry `logging.Handler` through `configure_logging`. The handler owns
-  batching and flush semantics.
-- **Prometheus**: logs are not Prometheus metrics. For production SLIs, export selected `duration_ms`,
-  row counts, throughput, and failure events separately as gauges/counters, preferably through an
-  OpenTelemetry metrics adapter or a `/metrics` endpoint. Do not scrape log lines as a metric source.
-
-Failures retain the dedicated exceptions as the control-flow mechanism and add structured failure
-events with traceback information at the operation boundaries. See the observability stage in
-[docs/PLAN.md](docs/PLAN.md).
+The pipeline logs boundaries only, never rows or shards: `pipeline` and `ingestion` emit
+`started`/`completed`/`failed` events with `duration_ms`; ingestion adds valid/invalid counts and
+throughput; skipped days, missing days, and retention are single records. A failure is logged once
+with its traceback by the CLI. Prometheus-style metrics are out of scope: logs are not a metrics source.
 
 ## Missing days and retention
 

@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from deezer_top50.fsutil import cleanup_stale_partials, staging_dir
 from deezer_top50.layout import daily_dir
-from deezer_top50.logutil import emit, run_context, timed_operation
+from deezer_top50.logutil import timed_operation
 from deezer_top50.models import (
     COUNTRY_SPILL_LIMIT,
     MAX_SHARDS,
@@ -171,8 +171,7 @@ def ingest_day(
     force: bool = False,
 ) -> IngestResult:
     """Ingest a raw daily log into sorted country and user shard aggregates."""
-    with run_context():
-        return _ingest_day(log_path, work_dir, date, shards, force)
+    return _ingest_day(log_path, work_dir, date, shards, force)
 
 
 def _ingest_day(
@@ -198,17 +197,15 @@ def _ingest_day(
             marker, expected_date, shards, source_size, source_mtime_ns
         )
         if existing is not None:
-            emit(
-                LOGGER,
-                logging.INFO,
-                "ingestion",
-                "skipped",
+            LOGGER.info(
                 "Unchanged daily log skipped",
-                day=expected_date,
-                shard_count=shards,
-                valid_lines=existing.valid_lines,
-                invalid_lines=existing.invalid_lines,
-                duration_ms=0,
+                extra={
+                    "event": "ingestion",
+                    "status": "skipped",
+                    "day": expected_date,
+                    "valid_lines": existing.valid_lines,
+                    "invalid_lines": existing.invalid_lines,
+                },
             )
             return existing
 
@@ -273,7 +270,7 @@ def _ingest_day(
                 shutil.rmtree(backup)
 
         elapsed = max(monotonic() - started, 1e-9)
-        operation.add(
+        operation.update(
             valid_lines=valid_lines,
             invalid_lines=invalid_lines,
             throughput_rows_s=int((valid_lines + invalid_lines) / elapsed),

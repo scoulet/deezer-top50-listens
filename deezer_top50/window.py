@@ -15,7 +15,6 @@ from typing import IO, NamedTuple, Union
 
 from deezer_top50.dates import window_dates
 from deezer_top50.layout import country_file, success_marker, user_shard_file
-from deezer_top50.logutil import emit
 from deezer_top50.models import WINDOW_DAYS, DailyManifest, ManifestValidationError
 
 PathInput = Union[str, os.PathLike[str]]
@@ -82,14 +81,13 @@ def available_days(
         formatted = ", ".join(day.strftime("%Y%m%d") for day in missing)
         raise MissingDaysError(f"Required daily aggregates are missing: {formatted}")
     if missing:
-        emit(
-            LOGGER,
-            logging.WARNING,
-            "merge",
-            "skipped",
+        LOGGER.warning(
             "Computing window without daily aggregates for some required dates",
-            window_date=j.strftime("%Y%m%d"),
-            missing_days=",".join(day.strftime("%Y%m%d") for day in missing),
+            extra={
+                "event": "merge",
+                "window_date": j.strftime("%Y%m%d"),
+                "missing_days": ",".join(day.strftime("%Y%m%d") for day in missing),
+            },
         )
 
     shard_counts = {item.shard_count for item in present}

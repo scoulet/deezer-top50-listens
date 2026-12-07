@@ -12,13 +12,7 @@ from deezer_top50.daily import ingest_day
 from deezer_top50.dates import window_dates
 from deezer_top50.fsutil import pipeline_lock
 from deezer_top50.layout import country_output, user_output
-from deezer_top50.logutil import (
-    log_context,
-    run_context,
-    timed_operation,
-    timed_rows,
-    timed_stage,
-)
+from deezer_top50.logutil import run_context, timed_operation
 from deezer_top50.models import DEFAULT_SHARDS, TOP_N, WINDOW_DAYS
 from deezer_top50.outputs import write_country_output, write_user_output
 from deezer_top50.topn import RankedRow, top_n_per_key
@@ -53,15 +47,10 @@ def run(day: Date, config: PipelineConfig) -> None:
     """Ingest available logs, rank the rolling window, and publish both outputs."""
     with (
         run_context(),
-        log_context(window_date=day.strftime("%Y%m%d")),
-        timed_operation(LOGGER, "pipeline"),
+        timed_operation(LOGGER, "pipeline", window_date=day.strftime("%Y%m%d")),
         pipeline_lock(config.work_dir),
     ):
         _run(day, config)
-
-
-def _ranked_stream(stream: Iterator[RankedRow], output_kind: str) -> Iterator[RankedRow]:
-    yield from timed_rows(LOGGER, "ranking", stream, output_kind=output_kind)
 
 
 def _run(day: Date, config: PipelineConfig) -> None:
@@ -71,45 +60,28 @@ def _run(day: Date, config: PipelineConfig) -> None:
     if config.window_days <= 0:
         raise ValueError(f"window_days must be positive, got {config.window_days}")
 
-    with timed_stage("ingestion"):
-        input_dir = Path(config.input_dir)
-        for window_day in window_dates(day, config.window_days):
-            log_path = input_dir / f"listen-{window_day:%Y%m%d}.log"
-            if log_path.is_file():
-                ingest_day(log_path, config.work_dir, window_day, config.shards, config.force)
+    input_dir = Path(config.input_dir)
+    for window_day in window_dates(day, config.window_days):
+        log_path = input_dir / f"listen-{window_day:%Y%m%d}.log"
+        if log_path.is_file():
+            ingest_day(log_path, config.work_dir, window_day, config.shards, config.force)
 
-    with timed_stage("country"):
-        country_path = country_output(config.output_dir, date_text)
-        merged_countries = timed_rows(
-            LOGGER,
-            "merge",
-            country_stream(config.work_dir, day, config.strict, config.window_days),
-            output_kind="country",
+    country_rows = top_n_per_key(
+        country_stream(config.work_dir, day, config.strict, config.window_days),
+        config.top_n,
+    )
+    write_country_output(country_output(config.output_dir, date_text), country_rows)
+
+    if not config.skip_users:
+        user_streams = user_shard_streams(
+            config.work_dir, day, config.strict, config.window_days
         )
-        country_rows = top_n_per_key(merged_countries, config.top_n)
-        with timed_operation(LOGGER, "output", output_kind="country"):
-            write_country_output(country_path, _ranked_stream(country_rows, "country"))
+        ranked_users = top_n_per_key(_chain_streams(user_streams), config.top_n)
+        write_user_output(user_output(config.output_dir, date_text), ranked_users)
 
-    with timed_stage("users"):
-        if not config.skip_users:
-            user_path = user_output(config.output_dir, date_text)
-            merged_users = timed_rows(
-                LOGGER,
-                "merge",
-                _chain_streams(
-                    user_shard_streams(
-                        config.work_dir, day, config.strict, config.window_days
-                    )
-                ),
-                output_kind="user",
-            )
-            ranked_users = _ranked_stream(top_n_per_key(merged_users, config.top_n), "user")
-            with timed_operation(LOGGER, "output", output_kind="user"):
-                write_user_output(user_path, ranked_users)
-
-    with timed_stage("retention"):
-        if not config.keep_all:
-            with timed_operation(LOGGER, "retention") as operation:
-                operation.add(
-                    removed_dirs=cleanup_old_days(config.work_dir, day, config.window_days)
-                )
+    if not config.keep_all:
+        removed = cleanup_old_days(config.work_dir, day, config.window_days)
+        LOGGER.info(
+            "Old daily aggregates removed",
+            extra={"event": "retention", "removed_dirs": removed},
+        )

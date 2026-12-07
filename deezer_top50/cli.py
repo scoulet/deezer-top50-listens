@@ -1,16 +1,19 @@
 """Command-line interface for the Deezer Top-N pipeline."""
 
 import argparse
+import logging
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
 from deezer_top50.fsutil import PipelineLockError
-from deezer_top50.logutil import configure_logging, flush_logging, reset_logging, run_context
+from deezer_top50.logutil import configure_logging, run_context
 from deezer_top50.models import DEFAULT_SHARDS, MAX_SHARDS, MIN_SHARDS, TOP_N, WINDOW_DAYS
 from deezer_top50.pipeline import PipelineConfig, run
 from deezer_top50.window import MissingDaysError, ShardMismatchError
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _parse_date(value: str) -> date:
@@ -69,8 +72,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         with run_context(args.run_id):
             run(args.date, config)
     except (MissingDaysError, PipelineLockError, ShardMismatchError, OSError, ValueError):
+        # Single place where the traceback is logged; inner boundaries only log failed events.
+        LOGGER.error("Pipeline aborted", exc_info=True)
         return 1
-    finally:
-        flush_logging()
-        reset_logging()
     return 0
